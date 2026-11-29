@@ -258,6 +258,43 @@ export function subagentNotificationText(run: SubagentRunInfo): string {
   return `${SUBAGENT_NOTIFICATION_PREFIX}This report is from a resumed run of subagent ${run.sessionId}; it supersedes any earlier report from the same subagent.\n\n${text}`;
 }
 
+function defaultSubagentTypeName(mode: LocalToolMode): string {
+  return mode === "plan" ? "scout" : mode === "build" ? "worker" : "general-purpose";
+}
+
+function enabledProfileNames(getProfiles: SubagentProfileProvider, ctx?: ExtensionContext): string[] {
+  return getProfiles(ctx).filter((profile) => profile.enabled).map((profile) => profile.name);
+}
+
+function availableTypesText(names: readonly string[]): string {
+  return names.length > 0 ? names.join(", ") : "none";
+}
+
+function defaultSubagentType(names: readonly string[], mode: LocalToolMode): string | undefined {
+  const expected = defaultSubagentTypeName(mode);
+  return names.find((name) => name.toLowerCase() === expected);
+}
+
+/**
+ * The type a new subagent starts with. The default is read again here, not taken from the tool
+ * description: Settings or the session's tool mode can change which profiles are enabled while the
+ * session stays open.
+ */
+function newSubagentProfile(
+  requested: string | undefined,
+  getProfiles: SubagentProfileProvider,
+  mode: LocalToolMode,
+  ctx?: ExtensionContext,
+): string {
+  const named = requested?.trim();
+  if (named) return named;
+  const names = enabledProfileNames(getProfiles, ctx);
+  const expected = defaultSubagentTypeName(mode);
+  const profile = defaultSubagentType(names, mode);
+  if (!profile) throw new Error(`subagent_type is required: ${expected} is not enabled. Available types: ${availableTypesText(names)}.`);
+  return profile;
+}
+
 export function createSubagentExtension(
   runtime: SubagentExtensionRuntime,
   getProfiles: SubagentProfileProvider,
@@ -269,7 +306,16 @@ export function createSubagentExtension(
     hidden: true,
     factory: (pi) => {
       if (!isEnabled()) return;
-      const description = () => `Run a task in a configured subagent's separate, inspectable Pi session. Background mode returns immediately; foreground mode waits for completion. Foreground completion waits default to 30 minutes and are configurable with wait_timeout (seconds). If the wait budget is exhausted, the child keeps running and reports its completion automatically.\n\nAvailable agent types:\n${agentTypeDescription(getProfiles(), getMode())}`;
+      const defaultGuidance = (names: readonly string[], mode: LocalToolMode) => {
+        const defaultType = defaultSubagentType(names, mode);
+        return defaultType ? `Default: ${defaultType}.` : "Required for a new subagent.";
+      };
+      const description = () => {
+        const profiles = getProfiles();
+        const mode = getMode();
+        const names = profiles.filter((profile) => profile.enabled).map((profile) => profile.name);
+        return `Run a task in a configured subagent's separate, inspectable Pi session. Background mode returns immediately; foreground mode waits for completion. Foreground completion waits default to 30 minutes and are configurable with wait_timeout (seconds). If the wait budget is exhausted, the child keeps running and reports its completion automatically.\n\nAvailable agent types:\n${agentTypeDescription(profiles, mode)}\n\n${defaultGuidance(names, mode)}`;
+      };
       const assertOwned = (run: SubagentRunInfo, ctx: ExtensionContext) => {
         if (!ctx?.sessionManager || run.parentSessionId !== ctx.sessionManager.getSessionId()) {
           throw new Error(`Subagent ${run.sessionId} does not belong to this parent session.`);
@@ -280,6 +326,10 @@ export function createSubagentExtension(
         if (run) assertOwned(run, ctx);
         return run;
       };
+      // Each mode's default profile applies only while that profile is enabled (#1833).
+      // The schema keeps subagent_type optional because `resume` omits it.
+      const initialNames = enabledProfileNames(getProfiles);
+      const subagentTypeDescription = `Configured agent profile. See Available agent types in the tool description. Available types: ${availableTypesText(initialNames)}. ${defaultGuidance(initialNames, getMode())}`;
       pi.registerTool(defineTool({
         name: "Agent",
         label: "Agent",
@@ -291,7 +341,7 @@ export function createSubagentExtension(
         exposure: SUBAGENT_TOOL_EXPOSURE,
         executionMode: "parallel",
         parameters: Type.Object({
-          subagent_type: Type.Optional(Type.String({ description: "Configured agent profile. See Available agent types in the tool description. Defaults to scout in read-only, worker in build, and general-purpose in full; specify a profile if that default is unavailable." })),
+          subagent_type: Type.Optional(Type.String({ description: subagentTypeDescription })),
           prompt: Type.String({ description: "The complete task for the subagent." }),
           resume: Type.Optional(Type.String({ description: "Existing session ID to continue with its current profile, model, thinking, and context. Omit new-session options." })),
           input_files: Type.Optional(Type.Array(Type.String(), {
@@ -336,7 +386,7 @@ export function createSubagentExtension(
             const resume = params.resume?.trim();
             const mode = getMode(ctx);
             const limited = mode === "plan" || mode === "build";
-            const profile = params.subagent_type ?? (mode === "plan" ? "scout" : mode === "build" ? "worker" : "general-purpose");
+            const profile = resume ? undefined : newSubagentProfile(params.subagent_type, getProfiles, mode, ctx);
             if (limited) {
               const profiles = getProfiles(ctx).filter((candidate) => candidate.enabled);
               const selected = resume ? (await getOwned(resume, ctx))?.profile : profile;
@@ -368,7 +418,7 @@ export function createSubagentExtension(
               : await runtime.start({
               parentContext: ctx,
               parentToolCallId: toolCallId,
-              profile,
+              profile: profile!,
               task: params.prompt,
               ...(params.input_files ? { inputFiles: params.input_files } : {}),
               description: params.description,
