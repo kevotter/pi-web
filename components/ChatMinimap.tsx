@@ -7,7 +7,7 @@ import {
   markdownPreviewRemarkPlugins,
   normalizeDisplayMath,
 } from "@/lib/markdown";
-import { hasTurnRef, isHiddenCustomMessage, splitFinalAssistantBlocks } from "@/lib/message-display";
+import { getSubagentNotificationLabel, hasTurnRef, isHiddenCustomMessage, splitFinalAssistantBlocks } from "@/lib/message-display";
 import { loadMinimapPreviewLocked, saveMinimapPreviewLocked } from "@/lib/minimap-preview-lock";
 import type { AgentMessage, AssistantMessage, CustomMessage, TextContent, UserMessage } from "@/lib/types";
 import { useI18n } from "@/hooks/useI18n";
@@ -811,7 +811,13 @@ export const ChatMinimap = memo(function ChatMinimap({
                   >
                     <span className={styles.userText}>
                       {isHiddenCustomMessage(node.targetTurn.userMessage)
-                        ? t("chatMinimap.extensionTurn", { type: (node.targetTurn.userMessage as CustomMessage).customType })
+                        ? (() => {
+                            const hidden = node.targetTurn.userMessage as CustomMessage;
+                            const subagentLabel = getSubagentNotificationLabel(hidden);
+                            return subagentLabel
+                              ? t("chatMinimap.subagentTurn", { label: subagentLabel })
+                              : t("chatMinimap.extensionTurn", { type: hidden.customType });
+                          })()
                         : getUserPreview(node.targetTurn.userMessage)}
                     </span>
                   </button>

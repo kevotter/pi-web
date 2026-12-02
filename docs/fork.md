@@ -13,6 +13,7 @@ This document describes source behavior and compatibility boundaries, not deploy
 - Reasoning controls use one capability-driven menu. Supported off/on/effort options can save exact SDK-native per-model defaults. Ordinary selections remain session-scoped; model changes restore the target model's saved default without transient display mismatches. Reselecting the current model refreshes saved definitions without reapplying its default effort; native capability clamping and newer explicit effort changes remain authoritative.
 - Completion chimes and browser notifications require an observed SDK run and fire exactly once per logical completion after it settles or is confirmed idle. Handled commands with no run announce nothing; a command handing off a run cannot announce early on `prompt_done`. Upstream best-effort cross-page chime claims remain an additional deduplication layer, not a replacement for that completion gate.
 - Page titles retain Pi Web branding and the session title. The `steer_subagent` description explains completed-run steering errors without prescribing a result-retrieval follow-up.
+- Built-in background subagent completion messages (`pi-web:subagent-notification`) remain stored as custom messages for the model, but are hidden as standalone transcript cards and paired inline onto their originating `Agent` tool call (collapsed with tool details; mid-run steers stay inside the turn, while idle follow-ups open a turn anchored by a subtle 1-line separator so prior answers do not fold away).
 
 ## Subagent-specific compatibility policy
 

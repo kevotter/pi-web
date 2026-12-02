@@ -10,6 +10,7 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import type { AgentSessionLike } from "./pi-types";
 import { createLocalSubagentServices } from "./local-subagent-services";
+import { SUBAGENT_NOTIFICATION_TYPE } from "./message-display";
 import {
   subagentNotificationText,
   subagentToolDetails,
@@ -452,7 +453,7 @@ function takeResultConsumed(run: SubagentRunIdentity): boolean {
   return true;
 }
 
-const PARENT_NOTIFICATION_TYPE = "pi-web:subagent-notification";
+const PARENT_NOTIFICATION_TYPE = SUBAGENT_NOTIFICATION_TYPE;
 
 function parentNotificationMessage(run: SubagentRunInfo) {
   return {

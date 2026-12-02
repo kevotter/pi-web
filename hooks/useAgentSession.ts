@@ -35,7 +35,7 @@ import { formatSessionSummary } from "@/lib/session-stats-format";
 import { userMessageKey } from "@/lib/prompt-recovery";
 import { carryMessageKeys, messageRenderKeys, withLiveUserEntryId, type DeliveredUserMessage } from "@/lib/message-keys";
 import { createIdleMessageReads, entriesAfter } from "@/lib/idle-message-read";
-import { isHiddenCustomMessage } from "@/lib/message-display";
+import { isHiddenCustomMessage, isSubagentNotificationMessage } from "@/lib/message-display";
 import {
   AgentEventConnection,
   canReleaseHiddenEventStream,
@@ -2252,8 +2252,8 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
           // An extension's sendMessage({ display: true }) while idle (a timer, a
           // watcher): pi appends it to the session before this event, so a session
           // read (the live wrapper's SessionManager) shows it, as pi's TUI prints it at once.
-          const idle = event.message as { role?: AgentMessage["role"]; display?: boolean } | undefined;
-          if (idle?.role === "custom" && !isHiddenCustomMessage(idle) && sessionIdRef.current) {
+          const idle = event.message as { role?: AgentMessage["role"]; customType?: string; display?: boolean } | undefined;
+          if (idle?.role === "custom" && (!isHiddenCustomMessage(idle) || (isSubagentNotificationMessage(idle) && idle.display)) && sessionIdRef.current) {
             idleMessageReadsRef.current?.(sessionIdRef.current);
           }
           break;

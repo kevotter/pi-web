@@ -12,7 +12,7 @@ import { copyText } from "@/lib/clipboard";
 import { useI18n } from "@/hooks/useI18n";
 import { useIsMobile } from "@/hooks/useIsMobile";
 import { parseCompactionSummary } from "@/lib/compaction-summary";
-import { getAssistantErrorMessage, getThinkingPreview, hasAssistantAnswer, isAssistantAborted, isAssistantTruncated, isEmptyThinkingBlock, splitThinkingPieces } from "@/lib/message-display";
+import { getAssistantErrorMessage, getSubagentNotificationLabel, getThinkingPreview, hasAssistantAnswer, isAssistantAborted, isAssistantTruncated, isEmptyThinkingBlock, isSubagentNotificationMessage, splitThinkingPieces, stripSubagentNotificationPrefix } from "@/lib/message-display";
 import { stripAnsi } from "@/lib/ansi";
 import { formatTurnDuration, recordedMs } from "@/lib/turn-duration";
 import { toolClockMs, type ToolClock, type ToolClocks } from "@/lib/tool-clock";
@@ -210,6 +210,7 @@ interface Props {
   message: AgentMessage;
   isStreaming?: boolean;
   toolResults?: Map<string, ToolResultMessage>;
+  subagentNotifications?: Map<string, CustomMessage>;
   modelNames?: Record<string, string>;
   cwd?: string;
   onOpenFile?: (filePath: string, target?: FileLinkTarget) => void;
@@ -308,18 +309,22 @@ function haveSameRelevantToolEntries<T>(
   return true;
 }
 
-export const MessageView = memo(function MessageView({ message, isStreaming, toolResults, toolClocks, modelNames, cwd, onOpenFile, onOpenSubagent, entryId, searchBlock, onFork, forkEntryId, forking, onEditContent, onCancelEdit, isEditing, showTimestamp, prevTimestamp, sessionId, writtenFiles, turnDurationMs, onCompact, isCompacting, compactError }: Props) {
+export const MessageView = memo(function MessageView({ message, isStreaming, toolResults, subagentNotifications, toolClocks, modelNames, cwd, onOpenFile, onOpenSubagent, entryId, searchBlock, onFork, forkEntryId, forking, onEditContent, onCancelEdit, isEditing, showTimestamp, prevTimestamp, sessionId, writtenFiles, turnDurationMs, onCompact, isCompacting, compactError }: Props) {
   if (message.role === "user") {
     return <UserMessageView message={message as UserMessage} cwd={cwd} onOpenFile={onOpenFile} entryId={entryId} onFork={onFork} forkEntryId={entryId ?? forkEntryId} forking={forking} onEditContent={onEditContent} onCancelEdit={onCancelEdit} isEditing={isEditing} />;
   }
   if (message.role === "assistant") {
-    return <AssistantMessageView message={message as AssistantMessage} isStreaming={isStreaming} toolResults={toolResults} toolClocks={toolClocks} modelNames={modelNames} cwd={cwd} onOpenFile={onOpenFile} onOpenSubagent={onOpenSubagent} showTimestamp={showTimestamp} prevTimestamp={prevTimestamp} sessionId={sessionId} entryId={entryId} searchBlock={searchBlock} writtenFiles={writtenFiles} turnDurationMs={turnDurationMs} onCompact={onCompact} isCompacting={isCompacting} compactError={compactError} />;
+    return <AssistantMessageView message={message as AssistantMessage} isStreaming={isStreaming} toolResults={toolResults} subagentNotifications={subagentNotifications} toolClocks={toolClocks} modelNames={modelNames} cwd={cwd} onOpenFile={onOpenFile} onOpenSubagent={onOpenSubagent} showTimestamp={showTimestamp} prevTimestamp={prevTimestamp} sessionId={sessionId} entryId={entryId} searchBlock={searchBlock} writtenFiles={writtenFiles} turnDurationMs={turnDurationMs} onCompact={onCompact} isCompacting={isCompacting} compactError={compactError} />;
   }
   if (message.role === "toolResult") {
     // Rendered inline under its toolCall — skip standalone rendering if paired
     return null;
   }
   if (message.role === "custom") {
+    if (isSubagentNotificationMessage(message)) {
+      // Paired inline under its originating Agent toolCall — skip standalone rendering
+      return null;
+    }
     if ((message as CustomMessage).customType === "compaction") {
       return <CompactionMessageView message={message as CustomMessage} />;
     }
@@ -333,6 +338,7 @@ export const MessageView = memo(function MessageView({ message, isStreaming, too
   return prev.message === next.message
     && prev.isStreaming === next.isStreaming
     && haveSameRelevantToolEntries(prev.message, prev.toolResults, next.toolResults)
+    && haveSameRelevantToolEntries(prev.message, prev.subagentNotifications, next.subagentNotifications)
     && haveSameRelevantToolEntries(prev.message, prev.toolClocks, next.toolClocks)
     && prev.modelNames === next.modelNames
     && prev.cwd === next.cwd
@@ -653,6 +659,7 @@ function AssistantMessageView({
   message,
   isStreaming,
   toolResults,
+  subagentNotifications,
   toolClocks,
   modelNames,
   cwd,
@@ -672,6 +679,7 @@ function AssistantMessageView({
   message: AssistantMessage;
   isStreaming?: boolean;
   toolResults?: Map<string, ToolResultMessage>;
+  subagentNotifications?: Map<string, CustomMessage>;
   toolClocks?: ToolClocks;
   modelNames?: Record<string, string>;
   cwd?: string;
@@ -851,7 +859,7 @@ function AssistantMessageView({
         {/* Not keyed by the entry id: a message of this run gets one when the file is
             read again, and its blocks keep their state across that read (#1184). */}
         {blockItems.map(({ block, originalIndex }) => (
-          <BlockView key={originalIndex} block={block} searchTarget={block === searchBlock} toolResults={toolResults} toolsNotRun={aborted || providerError !== null} isStreaming={isStreaming} streamingDuration={streamingDurations.get(originalIndex) ?? (block.type === "thinking" ? thinkingDurationFromFile : undefined)} toolCallDurations={toolCallDurations} toolClocks={toolClocks} cwd={cwd} onOpenFile={onOpenFile} onOpenSubagent={onOpenSubagent} sessionId={sessionId} entryId={entryId} blockIndex={originalIndex} />
+          <BlockView key={originalIndex} block={block} searchTarget={block === searchBlock} toolResults={toolResults} subagentNotifications={subagentNotifications} toolsNotRun={aborted || providerError !== null} isStreaming={isStreaming} streamingDuration={streamingDurations.get(originalIndex) ?? (block.type === "thinking" ? thinkingDurationFromFile : undefined)} toolCallDurations={toolCallDurations} toolClocks={toolClocks} cwd={cwd} onOpenFile={onOpenFile} onOpenSubagent={onOpenSubagent} sessionId={sessionId} entryId={entryId} blockIndex={originalIndex} />
         ))}
       </div>
 
@@ -977,7 +985,7 @@ function AssistantMessageView({
   );
 }
 
-function BlockView({ block, searchTarget, toolResults, toolsNotRun, isStreaming, streamingDuration, toolCallDurations, toolClocks, cwd, onOpenFile, onOpenSubagent, sessionId, entryId, blockIndex }: { block: AssistantContentBlock; searchTarget?: boolean; toolResults?: Map<string, ToolResultMessage>; toolsNotRun?: boolean; isStreaming?: boolean; streamingDuration?: number; toolCallDurations?: Map<string, number>; toolClocks?: ToolClocks; cwd?: string; onOpenFile?: (filePath: string, target?: FileLinkTarget) => void; onOpenSubagent?: (sessionId: string, label: string) => void; sessionId?: string; entryId?: string; blockIndex: number }) {
+function BlockView({ block, searchTarget, toolResults, subagentNotifications, toolsNotRun, isStreaming, streamingDuration, toolCallDurations, toolClocks, cwd, onOpenFile, onOpenSubagent, sessionId, entryId, blockIndex }: { block: AssistantContentBlock; searchTarget?: boolean; toolResults?: Map<string, ToolResultMessage>; subagentNotifications?: Map<string, CustomMessage>; toolsNotRun?: boolean; isStreaming?: boolean; streamingDuration?: number; toolCallDurations?: Map<string, number>; toolClocks?: ToolClocks; cwd?: string; onOpenFile?: (filePath: string, target?: FileLinkTarget) => void; onOpenSubagent?: (sessionId: string, label: string) => void; sessionId?: string; entryId?: string; blockIndex: number }) {
   if (block.type === "text") {
     return <div data-message-text data-search-target={searchTarget || undefined}><TextBlock block={block as TextContent} isStreaming={isStreaming} cwd={cwd} onOpenFile={onOpenFile} /></div>;
   }
@@ -987,8 +995,9 @@ function BlockView({ block, searchTarget, toolResults, toolsNotRun, isStreaming,
   if (block.type === "toolCall") {
     const tc = block as ToolCallContent;
     const result = toolResults?.get(tc.toolCallId);
+    const subagentNotification = subagentNotifications?.get(tc.toolCallId);
     const duration = toolCallDurations?.get(tc.toolCallId);
-    return <ToolCallBlock block={tc} result={result} notRun={toolsNotRun} duration={duration} clock={toolClocks?.get(tc.toolCallId)} onOpenSubagent={onOpenSubagent} />;
+    return <ToolCallBlock block={tc} result={result} subagentNotification={subagentNotification} notRun={toolsNotRun} duration={duration} clock={toolClocks?.get(tc.toolCallId)} onOpenSubagent={onOpenSubagent} />;
   }
   return null;
 }
@@ -1181,7 +1190,7 @@ function ToolClockTime({ clock }: { clock: ToolClock }) {
 // what it offers acts on the result the reader is looking at.
 // `notRun`: the message ended aborted or in an error, so pi ran none of its
 // calls and no result will come (pi-agent-core's agent loop).
-function ToolCallBlock({ block, result, notRun, duration, clock, onOpenSubagent, resultFooter }: { block: ToolCallContent; result?: ToolResultMessage; notRun?: boolean; duration?: number; clock?: ToolClock; onOpenSubagent?: (sessionId: string, label: string) => void; resultFooter?: ReactNode }) {
+function ToolCallBlock({ block, result, subagentNotification, notRun, duration, clock, onOpenSubagent, resultFooter }: { block: ToolCallContent; result?: ToolResultMessage; subagentNotification?: CustomMessage; notRun?: boolean; duration?: number; clock?: ToolClock; onOpenSubagent?: (sessionId: string, label: string) => void; resultFooter?: ReactNode }) {
   const { t } = useI18n();
   const [expanded, setExpanded] = useState(() => isToolCallExpanded(block.toolCallId));
   const toggleExpanded = () => {
@@ -1238,9 +1247,12 @@ function ToolCallBlock({ block, result, notRun, duration, clock, onOpenSubagent,
   const resultText = mcpLabel && joinedResultText !== null ? prettyMcpResultText(joinedResultText) : joinedResultText;
   const resultImages = getMessageImages(resultContent);
   const resultIsEmpty = resultText === null ? false : (resultText.trim() === "(no output)" || resultText.trim() === "");
-  const isError = (result?.isError ?? false)
+  const notificationDetails = isSubagentToolDetails(subagentNotification?.details) ? subagentNotification.details : null;
+  const notificationIsError = notificationDetails?.status === "failed";
+  const resultIsError = (result?.isError ?? false)
     || (isApplyPatchToolName(block.toolName) && applyPatchResultHasFailures(result?.details));
-  const subagent = isSubagentToolDetails(result?.details) ? result.details : null;
+  const isError = resultIsError || notificationIsError;
+  const subagent = notificationDetails ?? (isSubagentToolDetails(result?.details) ? result.details : null);
   const imageUnsupportedBy = readImageUnsupportedModel(block.toolName, result?.details);
   const codemodeCallCount = codemode ? codemode.calls.length + codemode.omitted : 0;
 
@@ -1405,9 +1417,16 @@ function ToolCallBlock({ block, result, notRun, duration, clock, onOpenSubagent,
           <PairedResult
             text={resultText ?? ""}
             isEmpty={resultIsEmpty}
-            isError={isError}
+            isError={resultIsError}
           />
         )
+      )}
+      {expanded && subagentNotification && (
+        <PairedSubagentNotification
+          message={subagentNotification}
+          status={notificationDetails?.status}
+          isError={notificationIsError}
+        />
       )}
       {expanded && result && resultFooter}
     </div>
@@ -1858,6 +1877,105 @@ function PairedResult({ text, isEmpty, isError }: {
       >
         {isEmpty ? t("i18n.noOutput") : text}
       </pre>
+    </div>
+  );
+}
+
+function PairedSubagentNotification({ message, status, isError }: {
+  message: CustomMessage;
+  status?: SubagentToolDetails["status"];
+  isError: boolean;
+}) {
+  const { t } = useI18n();
+  const text = stripSubagentNotificationPrefix(getMessageText(message.content)).trim();
+  const isEmpty = text.length === 0;
+  const time = formatTime(message.timestamp);
+  return (
+    <div
+      data-subagent-notification
+      style={{
+        borderTop: `1px solid ${isError ? "rgba(248,113,113,0.3)" : "rgba(34,197,94,0.15)"}`,
+        background: isError ? "rgba(248,113,113,0.04)" : "var(--bg-subtle)",
+      }}
+    >
+      <div
+        style={{
+          display: "flex",
+          alignItems: "center",
+          gap: 8,
+          padding: "5px 10px",
+          borderBottom: `1px solid ${isError ? "rgba(248,113,113,0.2)" : "var(--border)"}`,
+          color: isError ? "#f87171" : "var(--text-muted)",
+          fontSize: 11,
+          fontFamily: "var(--font-mono)",
+        }}
+      >
+        <span style={{ fontWeight: 600 }}>{t("subagent.completionReport")}</span>
+        {status && <span style={{ color: isError ? "#f87171" : "var(--text-dim)" }}>{status}</span>}
+        {time && <span style={{ marginLeft: "auto", color: "var(--text-dim)", fontSize: 10 }}>{time}</span>}
+      </div>
+      <pre
+        style={{
+          margin: 0,
+          padding: "8px 10px",
+          color: isError ? "#f87171" : (isEmpty ? "var(--text-dim)" : "var(--text-muted)"),
+          fontSize: "calc(12px + var(--chat-font-size-offset, 0px))",
+          lineHeight: 1.5,
+          overflow: "auto",
+          maxHeight: 400,
+          background: "var(--bg)",
+          whiteSpace: "pre-wrap",
+          wordBreak: "break-word",
+          fontStyle: isEmpty ? "italic" : "normal",
+          opacity: isEmpty ? 0.6 : 1,
+        }}
+      >
+        {isEmpty ? t("i18n.noOutput") : text}
+      </pre>
+    </div>
+  );
+}
+
+/**
+ * Subtle 1-line separator rendered when a background subagent notification
+ * opens a follow-up turn after an ended reply (idle wake-up). The full report
+ * stays tucked inside the originating `Agent` tool call.
+ */
+export function SubagentWakeupDivider({ message, onOpenSubagent }: {
+  message: CustomMessage;
+  onOpenSubagent?: (sessionId: string, label: string) => void;
+}) {
+  const { t } = useI18n();
+  const details = isSubagentToolDetails(message.details) ? message.details : null;
+  const label = getSubagentNotificationLabel(message);
+  const isFailed = details?.status === "failed";
+  const text = isFailed
+    ? (label ? t("subagent.wakeupFailed", { label }) : t("subagent.wakeupFailedGeneric"))
+    : (label ? t("subagent.wakeupCompleted", { label }) : t("subagent.wakeupCompletedGeneric"));
+
+  return (
+    // Bottom margin only: the row above keeps its own gap (useSkipOffscreenRows).
+    <div
+      role="separator"
+      data-subagent-wakeup-divider
+      className="mb-4 flex items-center gap-3 text-xs"
+      style={{ color: isFailed ? "#f87171" : "var(--text-dim)" }}
+    >
+      <span className="h-px flex-1" style={{ background: isFailed ? "rgba(248,113,113,0.35)" : "var(--border)" }} />
+      {details && onOpenSubagent ? (
+        <button
+          type="button"
+          onClick={() => onOpenSubagent(details.sessionId, label || details.sessionId)}
+          title={t("subagent.openTab")}
+          className="max-w-[75%] truncate bg-transparent p-0 text-inherit hover:underline"
+          style={{ border: "none", cursor: "pointer", font: "inherit" }}
+        >
+          {text}
+        </button>
+      ) : (
+        <span className="max-w-[75%] truncate">{text}</span>
+      )}
+      <span className="h-px flex-1" style={{ background: isFailed ? "rgba(248,113,113,0.35)" : "var(--border)" }} />
     </div>
   );
 }
