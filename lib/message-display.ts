@@ -324,12 +324,18 @@ export function countToolCallBlocks(blocks: AssistantContentBlock[]): number {
 }
 
 /**
- * Process details start collapsed only above a real answer: text or an image in
- * the answer the turn shows (null when it shows none). Under an error or
- * truncation notice alone they stay open, since text the turn wrote before its
- * last tool call sits in them and would be hidden (#906).
+ * Process details start collapsed above a real answer (text or an image in the
+ * answer the turn shows) or when a user message immediately follows the turn
+ * (e.g. a mid-turn interjection / steering message). Under a terminal error,
+ * abort, or truncation notice alone — with no following user message — they
+ * stay open, since text the turn wrote before its last tool call sits in them
+ * and would be hidden (#906).
  */
-export function collapsesProcessDetails(answer: AssistantMessage | null): boolean {
+export function collapsesProcessDetails(
+  answer: AssistantMessage | null,
+  options: { nextMessage?: TurnAnchorMessage } = {},
+): boolean {
+  if (options.nextMessage?.role === "user") return true;
   return (answer?.content ?? []).some((block) => (
     block.type === "image" || (block.type === "text" && block.text.trim().length > 0)
   ));

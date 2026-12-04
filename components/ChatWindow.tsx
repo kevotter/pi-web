@@ -1229,7 +1229,7 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
                 // Only notice lines, from steps that show nothing else: no fold for them.
                 if (processMessageCount === 0) rendered.push(...processViews);
                 else if (processViews.length > 0) {
-                  const answered = collapsesProcessDetails(finalAnswerMessage);
+                  const collapsed = collapsesProcessDetails(finalAnswerMessage, { nextMessage: messages[endIdx] });
                   // The steps inside the fold: the final message's own notices and usage go under its answer.
                   const foldedMessages = messages.slice(userIdx + 1, finalAnswerMessage ? finalAssistantIdx : finalAssistantIdx + 1);
                   rendered.push(
@@ -1237,12 +1237,13 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
                       key={`process-group-${messageKeys[groupStartIdx]}`}
                       ref={processRefIdx === undefined ? undefined : (el) => { messageRefs.current[processRefIdx] = el; }}
                     >
-                      {/* Re-key on answer availability: useState reads defaultExpanded only
-                          on mount, so a turn first rendered without an answer (expanded)
-                          would otherwise stay open once its answer shows up, e.g. when
-                          switching between an answered and an unanswered leaf of the same
-                          turn. Manual toggles survive every other re-render. */}
-                      <ProcessDetailsGroup key={answered ? "answered" : "unanswered"} messageCount={processMessageCount} toolCallCount={processToolCount} durationMs={turnDurationMs} cost={sumCost(foldedMessages)} cacheMisses={summarizeCacheMisses(foldedMessages)} defaultExpanded={!answered} reveal={revealProcess} t={t}>
+                      {/* Re-key on collapse state: useState reads defaultExpanded only
+                          on mount, so a turn first rendered expanded (e.g. before an
+                          answer or user interjection arrives, or when switching between
+                          an answered and an unanswered leaf of the same turn) would
+                          otherwise stay open once it should collapse. Manual toggles
+                          survive every other re-render. */}
+                      <ProcessDetailsGroup key={collapsed ? "collapsed" : "expanded"} messageCount={processMessageCount} toolCallCount={processToolCount} durationMs={turnDurationMs} cost={sumCost(foldedMessages)} cacheMisses={summarizeCacheMisses(foldedMessages)} defaultExpanded={!collapsed} reveal={revealProcess} t={t}>
                         {processViews}
                       </ProcessDetailsGroup>
                     </div>,
