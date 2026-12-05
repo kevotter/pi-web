@@ -90,7 +90,7 @@ function evictToFit(protectedSessionId?: string | null): void {
 	}
 }
 
-/** Inspect identity/freshness without letting a background probe change LRU order. */
+/** Inspect identity/freshness without changing LRU order (background probes, hover prefetch). */
 export function peekSessionViewSnapshot(sessionId: string): SessionViewSnapshot | null {
 	const snapshot = cache().get(sessionId);
 	if (!snapshot) return null;

@@ -10,7 +10,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 // The hook shim intentionally evaluates setters eagerly and cannot catch reads
 // of mutable refs from queued updaters. Exercise the actual source statements
 // here; HTTP/model sequencing is separately covered by the full hook tests.
-const source = ts.createSourceFile("useAgentSession.ts", readFileSync(new URL("./useAgentSession.ts", import.meta.url), "utf8"), ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
+const source = ts.createSourceFile("useSessionModels.ts", readFileSync(new URL("./useSessionModels.ts", import.meta.url), "utf8"), ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
 function find(node, matches) {
   if (matches(node)) return node;
   return ts.forEachChild(node, (child) => find(child, matches));

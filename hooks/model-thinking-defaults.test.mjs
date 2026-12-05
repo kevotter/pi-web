@@ -587,12 +587,38 @@ test("a queued effort confirmation cannot clear a newer unacknowledged effort on
   } finally { modelGate.resolve(); effortReadGate.resolve(); explicitGate.resolve(); hook.unmount(); }
 });
 
+async function evalPatchedSessionModelsHook(name, patchModels) {
+  const modelsSource = readFileSync(new URL("./useSessionModels.ts", import.meta.url), "utf8");
+  const patchedModels = patchModels(modelsSource);
+  const modelsMod = await jiti.evalModule(patchedModels, {
+    filename: fileURLToPath(new URL(`./__${name}-models.ts`, import.meta.url)),
+    forceTranspile: true,
+    async: true,
+  });
+  const hookSource = readFileSync(new URL("./useAgentSession.ts", import.meta.url), "utf8");
+  const importLine = 'import { defaultThinkingLevelFor, useSessionModels, type NewSessionChoices, type SelectedModel, type ThinkingLevelOption } from "./useSessionModels";\nexport { defaultThinkingLevelFor } from "./useSessionModels";';
+  assert.ok(hookSource.includes(importLine), "useAgentSession must import useSessionModels");
+  const replaced = hookSource.replace(
+    importLine,
+    'import type { NewSessionChoices, SelectedModel, ThinkingLevelOption } from "./useSessionModels";\nconst { defaultThinkingLevelFor, useSessionModels } = (globalThis as Record<string, unknown>).__piWebTestSessionModels as typeof import("./useSessionModels");\nexport { defaultThinkingLevelFor };',
+  ) + '\nexport { renderHook as renderLegacyHook } from "react";';
+  globalThis.__piWebTestSessionModels = modelsMod;
+  try {
+    return await jiti.evalModule(replaced, {
+      filename: fileURLToPath(new URL(`./__${name}.ts`, import.meta.url)),
+      forceTranspile: true,
+      async: true,
+    });
+  } finally {
+    delete globalThis.__piWebTestSessionModels;
+  }
+}
+
 test("negative control: trusting the queued effort request leaves low despite the SDK's off clamp", async () => {
-  const source = readFileSync(new URL("./useAgentSession.ts", import.meta.url), "utf8");
   const guard = "if (flight) {\n        // Reselect may have changed capabilities";
-  assert.ok(source.includes(guard));
-  const { useAgentSession: legacyHook, renderLegacyHook } = await jiti.evalModule(source.replace(guard, "if (false) {\n        // Reselect may have changed capabilities") + '\nexport { renderHook as renderLegacyHook } from "react";', {
-    filename: fileURLToPath(new URL("./__negative-queued-clamp.ts", import.meta.url)), forceTranspile: true, async: true,
+  const { useAgentSession: legacyHook, renderLegacyHook } = await evalPatchedSessionModelsHook("negative-queued-clamp", (source) => {
+    assert.ok(source.includes(guard));
+    return source.replace(guard, "if (false) {\n        // Reselect may have changed capabilities");
   });
   for (const existing of [false, true]) {
     const result = await queuedClampScenario({ existing, hookImplementation: legacyHook, renderImplementation: renderLegacyHook });
@@ -680,11 +706,10 @@ for (const existing of [false, true]) {
 }
 
 test("negative control: without the selection epoch A's effort GET poisons B before its model ACK", async () => {
-  const source = readFileSync(new URL("./useAgentSession.ts", import.meta.url), "utf8");
   const guard = "\n      && modelSelectionEpochRef.current === selectionEpoch";
-  assert.equal(source.split(guard).length, 2, "disable only the effort handler's new epoch check");
-  const { useAgentSession: legacyHook, renderLegacyHook } = await jiti.evalModule(source.replace(guard, "") + '\nexport { renderHook as renderLegacyHook } from "react";', {
-    filename: fileURLToPath(new URL("./__negative-selection-epoch.ts", import.meta.url)), forceTranspile: true, async: true,
+  const { useAgentSession: legacyHook, renderLegacyHook } = await evalPatchedSessionModelsHook("negative-selection-epoch", (source) => {
+    assert.equal(source.split(guard).length, 2, "disable only the effort handler's new epoch check");
+    return source.replace(guard, "");
   });
   for (const existing of [false, true]) {
     const { beforeRead, beforeAck, afterAck } = await selectionEpochScenario({ existing, hookImplementation: legacyHook, renderImplementation: renderLegacyHook });
@@ -726,11 +751,10 @@ for (const canonicalFailure of [undefined, "http", "transport"]) {
 }
 
 test("negative control: the old same-id guard swallows live refresh entirely", async () => {
-  const source = readFileSync(new URL("./useAgentSession.ts", import.meta.url), "utf8");
   const guard = "if (displayModelRef.current?.provider === provider && displayModelRef.current?.modelId === modelId) {";
-  assert.ok(source.includes(guard));
-  const { useAgentSession: legacyHook, renderLegacyHook } = await jiti.evalModule(source.replace(guard, `${guard}\n      return; // Restore the old same-id no-op.`) + '\nexport { renderHook as renderLegacyHook } from "react";', {
-    filename: fileURLToPath(new URL("./__negative-reselect-guard.ts", import.meta.url)), forceTranspile: true, async: true,
+  const { useAgentSession: legacyHook, renderLegacyHook } = await evalPatchedSessionModelsHook("negative-reselect-guard", (source) => {
+    assert.ok(source.includes(guard));
+    return source.replace(guard, `${guard}\n      return; // Restore the old same-id no-op.`);
   });
   const { hook, commands, serverLevel } = await setup({ existing: true, reselectLevel: "off", hookImplementation: legacyHook, renderImplementation: renderLegacyHook });
   try {

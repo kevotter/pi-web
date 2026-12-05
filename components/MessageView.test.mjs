@@ -642,7 +642,7 @@ test("hides standalone pi-web:subagent-notification and pairs its report inside 
     ),
   );
   assert.match(failedWakeupHtml, /Sub-agent failed: Find parser/);
-  assert.match(failedWakeupHtml, /color:#f87171/);
+  assert.match(failedWakeupHtml, /color:var\(--danger\)/);
 });
 
 test("a tool card shows the run time pi recorded, else the timestamps' difference, never a tiny one", () => {
