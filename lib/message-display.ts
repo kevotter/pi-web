@@ -1,4 +1,5 @@
 import { stripAnsi } from "./ansi";
+import { skillExpansionToCommand } from "./slash-display";
 import type { AgentMessage, AssistantContentBlock, AssistantMessage, CustomMessage, ThinkingContent, ToolCallContent } from "./types";
 
 export const SUBAGENT_NOTIFICATION_TYPE = "pi-web:subagent-notification";
@@ -321,6 +322,150 @@ export function splitFinalAssistantBlocks(
 
 export function countToolCallBlocks(blocks: AssistantContentBlock[]): number {
   return blocks.filter((block): block is ToolCallContent => block.type === "toolCall").length;
+}
+
+/** Whether an assistant message exposes a visible text or image final answer. */
+export function hasFinalAssistantAnswer(message: AgentMessage): boolean {
+  if (message.role !== "assistant") return false;
+  return splitFinalAssistantBlocks(message as AssistantMessage).answerBlocks.some((block) => (
+    block.type === "image" || (block.type === "text" && block.text.trim().length > 0)
+  ));
+}
+
+export function findFinalAssistantIndex(
+  messages: readonly AgentMessage[],
+  userIdx: number,
+  endIdx: number,
+): number {
+  for (let candidateIdx = endIdx - 1; candidateIdx > userIdx; candidateIdx--) {
+    if (hasFinalAssistantAnswer(messages[candidateIdx])) return candidateIdx;
+  }
+  for (let candidateIdx = endIdx - 1; candidateIdx > userIdx; candidateIdx--) {
+    if (messages[candidateIdx]?.role === "assistant") return candidateIdx;
+  }
+  return -1;
+}
+
+/**
+ * An unanswered turn that ended mid-tool-loop (`toolUse`) or on Stop (`aborted`)
+ * without a visible text/image answer can fold into the same display task as
+ * the immediately following user message.
+ */
+export function canMergeTurnSegment(message: AgentMessage | undefined): boolean {
+  if (!message || message.role !== "assistant") return false;
+  if (message.stopReason !== "toolUse" && message.stopReason !== "aborted") return false;
+  return !hasFinalAssistantAnswer(message);
+}
+
+export interface DisplayTurnSegment {
+  hasAnchor: boolean;
+  anchorIdx: number;
+  groupStartIdx: number;
+  endIdx: number;
+  finalAssistantIdx: number;
+  isLiveTail: boolean;
+}
+
+export interface DisplayTaskGroup {
+  segments: DisplayTurnSegment[];
+}
+
+/**
+ * Display-only task grouping over ChatWindow's `getTurnAnchors()` segments.
+ * Leaves `getTurnAnchors()` untouched so server pagination and minimap turn
+ * numbering stay consistent.
+ */
+export function groupDisplayTasks(
+  messages: readonly AgentMessage[],
+  turnAnchors: readonly boolean[],
+  options: { isLiveTailActive?: boolean } = {},
+): DisplayTaskGroup[] {
+  let lastAnchorIdx = -1;
+  for (let i = messages.length - 1; i >= 0; i--) {
+    if (turnAnchors[i]) { lastAnchorIdx = i; break; }
+  }
+
+  const segments: DisplayTurnSegment[] = [];
+  for (let idx = 0; idx < messages.length;) {
+    const hasAnchor = Boolean(turnAnchors[idx]);
+    if (!hasAnchor && idx !== 0) {
+      segments.push({
+        hasAnchor: false,
+        anchorIdx: -1,
+        groupStartIdx: idx,
+        endIdx: idx + 1,
+        finalAssistantIdx: -1,
+        isLiveTail: false,
+      });
+      idx += 1;
+      continue;
+    }
+
+    const anchorIdx = hasAnchor ? idx : -1;
+    const groupStartIdx = hasAnchor ? idx : 0;
+    let endIdx = idx + 1;
+    while (endIdx < messages.length && !turnAnchors[endIdx]) endIdx += 1;
+
+    const finalAssistantIdx = findFinalAssistantIndex(messages, anchorIdx, endIdx);
+    const isLiveTail = Boolean(options.isLiveTailActive)
+      && endIdx === messages.length
+      && anchorIdx === lastAnchorIdx;
+
+    segments.push({
+      hasAnchor,
+      anchorIdx,
+      groupStartIdx,
+      endIdx,
+      finalAssistantIdx,
+      isLiveTail,
+    });
+    idx = endIdx;
+  }
+
+  const groups: DisplayTaskGroup[] = [];
+  for (const segment of segments) {
+    const prevGroup = groups[groups.length - 1];
+    const prevSegment = prevGroup?.segments[prevGroup.segments.length - 1];
+    const shouldMerge = Boolean(
+      prevSegment
+      && !prevSegment.isLiveTail
+      && !segment.isLiveTail
+      && prevSegment.finalAssistantIdx !== -1
+      && segment.finalAssistantIdx !== -1
+      && segment.hasAnchor
+      && messages[segment.anchorIdx]?.role === "user"
+      && canMergeTurnSegment(messages[prevSegment.finalAssistantIdx]),
+    );
+    if (shouldMerge) {
+      prevGroup.segments.push(segment);
+    } else {
+      groups.push({ segments: [segment] });
+    }
+  }
+  return groups;
+}
+
+/** Single-line preview for a collapsed interjected user message bubble. */
+export function getCompactUserPreview(message: AgentMessage): { text: string; imageCount: number } {
+  if (message.role !== "user") return { text: "", imageCount: 0 };
+  let rawText = "";
+  let imageCount = 0;
+  if (typeof message.content === "string") {
+    rawText = message.content;
+  } else if (Array.isArray(message.content)) {
+    const textParts: string[] = [];
+    for (const block of message.content) {
+      if (block.type === "text") textParts.push(block.text);
+      else if (block.type === "image") imageCount += 1;
+    }
+    rawText = textParts.join("\n");
+  }
+  const restored = skillExpansionToCommand(rawText) ?? rawText;
+  const firstLine = restored
+    .split(/\r?\n/)
+    .map((line) => line.replace(/\s+/g, " ").trim())
+    .find((line) => line.length > 0) ?? "";
+  return { text: firstLine, imageCount };
 }
 
 /**

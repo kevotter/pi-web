@@ -758,6 +758,8 @@ export const zhCNLocale: LocalePlugin = {
     "chat.messages": "条消息",
     "chat.toolCall": "次工具调用",
     "chat.toolCalls": "次工具调用",
+    "chat.interjection": "条用户插话",
+    "chat.interjections": "条用户插话",
     "chat.turnDuration": "耗时 {time}",
     "chat.viewFullOutput": "查看完整输出",
     "chat.loadingFullOutput": "加载中…",
