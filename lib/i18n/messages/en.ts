@@ -777,8 +777,6 @@ export const enMessages = {
   "chat.messages": "messages",
   "chat.toolCall": "tool call",
   "chat.toolCalls": "tool calls",
-  "chat.interjection": "user interjection",
-  "chat.interjections": "user interjections",
   "chat.turnDuration": "took {time}",
   "chat.viewFullOutput": "view full output",
   "chat.loadingFullOutput": "loading…",

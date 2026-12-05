@@ -25,16 +25,14 @@ import { applyTerminalModifiers, terminalExtraKeySequence, type TerminalExtraKey
 import {
   collapsesProcessDetails,
   countToolCallBlocks,
-  getCompactUserPreview,
   getDisplayableAssistantBlocks,
   getTurnAnchors,
-  groupDisplayTasks,
   hasAssistantAnswer,
   hasTurnRef,
-  isAssistantAborted,
   isHiddenCustomMessage,
   isSubagentNotificationMessage,
   pairSubagentNotifications,
+  splitFinalAssistantBlocks,
   liveOutputPreview,
   LIVE_OUTPUT_PREVIEW_LINES,
   sumCost,
@@ -220,6 +218,23 @@ function NewSessionUpdateLink({
   );
 }
 
+function hasFinalAssistantAnswer(message: AgentMessage): boolean {
+  if (message.role !== "assistant") return false;
+  return splitFinalAssistantBlocks(message as AssistantMessage).answerBlocks.some((block) => (
+    block.type === "image" || (block.type === "text" && block.text.trim().length > 0)
+  ));
+}
+
+function findFinalAssistantIndex(messages: AgentMessage[], userIdx: number, endIdx: number): number {
+  for (let candidateIdx = endIdx - 1; candidateIdx > userIdx; candidateIdx--) {
+    if (hasFinalAssistantAnswer(messages[candidateIdx])) return candidateIdx;
+  }
+  for (let candidateIdx = endIdx - 1; candidateIdx > userIdx; candidateIdx--) {
+    if (messages[candidateIdx]?.role === "assistant") return candidateIdx;
+  }
+  return -1;
+}
+
 function getUserInputText(message: AgentMessage): string | null {
   if (message.role !== "user") return null;
   if (typeof message.content === "string") {
@@ -234,16 +249,9 @@ function getUserInputText(message: AgentMessage): string | null {
   return text.length > 0 ? text : null;
 }
 
-interface CompactInterjectionItem {
-  key: string | number;
-  text: string;
-  imageCount: number;
-}
-
 function ProcessDetailsGroup({
   messageCount,
   toolCallCount,
-  interjections,
   durationMs,
   cost,
   cacheMisses,
@@ -254,7 +262,6 @@ function ProcessDetailsGroup({
 }: {
   messageCount: number;
   toolCallCount: number;
-  interjections?: CompactInterjectionItem[];
   durationMs?: number;
   cost?: number;
   cacheMisses?: CacheMissSummary;
@@ -267,57 +274,20 @@ function ProcessDetailsGroup({
   useLayoutEffect(() => {
     if (reveal) setExpanded(true);
   }, [reveal]);
-  const isOpen = expanded || reveal;
-  const interjectionCount = interjections?.length ?? 0;
   // The chevron already says this folds; the words stay in the accessible name.
   const parts = [`${messageCount} ${t(messageCount === 1 ? "chat.message" : "chat.messages")}`];
   if (toolCallCount > 0) parts.push(`${toolCallCount} ${t(toolCallCount === 1 ? "chat.toolCall" : "chat.toolCalls")}`);
-  if (interjectionCount > 0) parts.push(`${interjectionCount} ${t(interjectionCount === 1 ? "chat.interjection" : "chat.interjections")}`);
   if (durationMs !== undefined) parts.push(t("chat.turnDuration", { time: formatTurnDuration(durationMs) }));
   // Folded, the cost of the steps inside is added up here (#1768); open, each shows under its step.
-  if (cost !== undefined && !isOpen) parts.push(`$${cost.toFixed(4)}`);
+  if (cost !== undefined && !(expanded || reveal)) parts.push(`$${cost.toFixed(4)}`);
   // Folded, the cache misses inside are added up here (#1265); open, each shows under its step.
-  const cacheMissText = cacheMisses && !isOpen ? cacheMissSummaryText(t, cacheMisses) : undefined;
+  const cacheMissText = cacheMisses && !(expanded || reveal) ? cacheMissSummaryText(t, cacheMisses) : undefined;
 
   return (
     <div style={{ marginBottom: 14 }}>
-      {!isOpen && interjections && interjections.length > 0 && (
-        <div data-interjection-previews="true" style={{ display: "flex", flexDirection: "column", alignItems: "flex-end", gap: 6, marginBottom: 10 }}>
-          {interjections.map((item) => {
-            const imageTag = item.imageCount > 0 ? (item.imageCount === 1 ? "[image]" : `[${item.imageCount} images]`) : "";
-            const label = item.text && imageTag ? `${item.text} ${imageTag}` : (item.text || imageTag || "…");
-            return (
-              <button
-                key={item.key}
-                type="button"
-                data-interjection-bubble="true"
-                onClick={() => setExpanded(true)}
-                title={t("chat.expandProcess")}
-                style={{
-                  maxWidth: "85%",
-                  background: "var(--user-bg)",
-                  border: "1px solid rgba(59,130,246,0.2)",
-                  borderRadius: 10,
-                  padding: "4px 10px",
-                  fontSize: "calc(13px + var(--chat-font-size-offset, 0px))",
-                  lineHeight: 1.45,
-                  color: "var(--text)",
-                  cursor: "pointer",
-                  textAlign: "left",
-                  overflow: "hidden",
-                  textOverflow: "ellipsis",
-                  whiteSpace: "nowrap",
-                }}
-              >
-                {label}
-              </button>
-            );
-          })}
-        </div>
-      )}
       <button
         type="button"
-        aria-expanded={isOpen}
+        aria-expanded={expanded || reveal}
         aria-label={[t("chat.processDetails"), ...parts, ...(cacheMissText ? [cacheMissText] : [])].join(" · ")}
         onClick={() => setExpanded((v) => !v)}
         style={{
@@ -335,9 +305,9 @@ function ProcessDetailsGroup({
           fontSize: 12,
           textAlign: "left",
         }}
-        title={isOpen ? t("chat.collapseProcess") : t("chat.expandProcess")}
+        title={expanded ? t("chat.collapseProcess") : t("chat.expandProcess")}
       >
-        <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" style={{ flexShrink: 0, transform: isOpen ? "rotate(90deg)" : "none", transition: "transform 0.15s" }}>
+        <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" style={{ flexShrink: 0, transform: expanded ? "rotate(90deg)" : "none", transition: "transform 0.15s" }}>
           <polyline points="4 2.5 7.5 6 4 9.5" />
         </svg>
         <span style={{ minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
@@ -345,7 +315,7 @@ function ProcessDetailsGroup({
           {cacheMissText && <span style={{ color: TRANSCRIPT_NOTICE_WARNING_COLOR }}>{` · ${cacheMissText}`}</span>}
         </span>
       </button>
-      {isOpen && (
+      {(expanded || reveal) && (
         <div style={{ marginTop: 8 }}>
           {children}
         </div>
@@ -1154,6 +1124,13 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
               for (let i = messages.length - 1; i >= 0; i--) {
                 if (messages[i].role === "user") { lastUserIdx = i; break; }
               }
+              // Anchor for live-tail detection. A compaction summary or subagent
+              // completion can sit after the last user message and own the
+              // still-streaming segment. lastUserIdx stays the scroll target.
+              let lastAnchorIdx = -1;
+              for (let i = messages.length - 1; i >= 0; i--) {
+                if (turnAnchors[i]) { lastAnchorIdx = i; break; }
+              }
 
               const visibleRefIndexByMessage = new Map<number, number>();
               let refIdx = 0;
@@ -1239,35 +1216,47 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
               };
 
               const rendered: ReactNode[] = [];
-              const taskGroups = groupDisplayTasks(messages, turnAnchors, { isLiveTailActive: sessionBusy || isStreaming });
-              for (const taskGroup of taskGroups) {
-                const firstSegment = taskGroup.segments[0];
-                const lastSegment = taskGroup.segments[taskGroup.segments.length - 1];
-                const finalAssistantIdx = lastSegment.finalAssistantIdx;
-
-                if (taskGroup.segments.length === 1 && (finalAssistantIdx === -1 || firstSegment.isLiveTail)) {
-                  for (let renderIdx = firstSegment.groupStartIdx; renderIdx < firstSegment.endIdx; renderIdx++) {
-                    rendered.push(renderMessage(renderIdx));
-                  }
+              for (let idx = 0; idx < messages.length;) {
+                const hasAnchor = turnAnchors[idx];
+                if (!hasAnchor && idx !== 0) {
+                  rendered.push(renderMessage(idx));
+                  idx += 1;
                   continue;
                 }
 
-                if (firstSegment.hasAnchor) rendered.push(renderMessage(firstSegment.anchorIdx));
+                // The first history page starts at a fixed entry count, so a turn
+                // longer than that page begins without its anchor. Group the
+                // leading segment anyway instead of flattening the whole turn.
+                const userIdx = hasAnchor ? idx : -1;
+                const groupStartIdx = hasAnchor ? idx : 0;
+                let endIdx = idx + 1;
+                while (endIdx < messages.length && !turnAnchors[endIdx]) endIdx += 1;
 
-                // Sum active durations per segment so idle pauses (e.g. after Stop) are excluded.
-                // A leading segment without its anchor or a live optimistic bubble without an entry id
-                // has no reliable server start time until the reload after the run.
-                let turnDurationMs: number | undefined = 0;
-                for (const segment of taskGroup.segments) {
-                  const segDuration = segment.hasAnchor && entryIds[segment.anchorIdx]
-                    ? getTurnDurationMs(messages, segment.anchorIdx, segment.endIdx)
-                    : undefined;
-                  if (segDuration === undefined) {
-                    turnDurationMs = undefined;
-                    break;
+                const finalAssistantIdx = findFinalAssistantIndex(messages, userIdx, endIdx);
+
+                if (finalAssistantIdx === -1) {
+                  for (let renderIdx = groupStartIdx; renderIdx < endIdx; renderIdx++) {
+                    rendered.push(renderMessage(renderIdx));
                   }
-                  turnDurationMs += segDuration;
+                  idx = endIdx;
+                  continue;
                 }
+
+                const isLiveTail = (sessionBusy || isStreaming) && endIdx === messages.length && userIdx === lastAnchorIdx;
+                if (isLiveTail) {
+                  for (let renderIdx = groupStartIdx; renderIdx < endIdx; renderIdx++) {
+                    rendered.push(renderMessage(renderIdx));
+                  }
+                  idx = endIdx;
+                  continue;
+                }
+
+                if (hasAnchor) rendered.push(renderMessage(userIdx));
+
+                // A leading segment without its anchor has no start time, and neither has the bubble a
+                // send shows at once: it carries the browser's clock, not pi's, until the reload after
+                // the run brings the session file's entry (the only kind with an entry id).
+                const turnDurationMs = hasAnchor && entryIds[userIdx] ? getTurnDurationMs(messages, userIdx, endIdx) : undefined;
 
                 const finalViews = getFinalAnswerViews(finalAnswerViewCache, messages[finalAssistantIdx] as AssistantMessage);
                 const finalAnswerMessage = finalViews.answer;
@@ -1276,94 +1265,52 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
                 // processViews also holds the notice lines of steps that show nothing else.
                 let processMessageCount = 0;
                 let processToolCount = 0;
-                const processRefIndices: number[] = [];
-                let containsLastUser = false;
+                let processRefIdx: number | undefined;
                 let revealProcess = false;
-                const interjectionItems: CompactInterjectionItem[] = [];
 
-                for (let segIdx = 0; segIdx < taskGroup.segments.length; segIdx++) {
-                  const segment = taskGroup.segments[segIdx];
-                  const isLastSeg = segIdx === taskGroup.segments.length - 1;
-                  if (segIdx > 0 && segment.hasAnchor) {
-                    const interjectionIdx = segment.anchorIdx;
-                    const refIndex = visibleRefIndexByMessage.get(interjectionIdx);
-                    if (refIndex !== undefined) processRefIndices.push(refIndex);
-                    if (interjectionIdx === lastUserIdx) containsLastUser = true;
-                    revealProcess ||= Boolean(pendingSearchScroll && pendingSearchScroll.entryId === entryIds[interjectionIdx])
-                      || Boolean(editEntryId && editEntryId === entryIds[interjectionIdx]);
-                    const preview = getCompactUserPreview(messages[interjectionIdx]);
-                    interjectionItems.push({
-                      key: messageKeys[interjectionIdx],
-                      text: preview.text,
-                      imageCount: preview.imageCount,
-                    });
-                    processViews.push(renderMessage(interjectionIdx, { attachRef: false, keyPrefix: "process" }));
-                  }
-
-                  const processEndIdx = isLastSeg ? finalAssistantIdx : segment.endIdx - 1;
-                  for (let processIdx = segment.anchorIdx + 1; processIdx <= processEndIdx; processIdx++) {
-                    const processMessage = messages[processIdx];
-                    if (processMessage.role === "custom") {
-                      // Not counted either: a turn whose only extra is a hidden message has no process details.
-                      if (isHiddenCustomMessage(processMessage)) continue;
-                      revealProcess ||= Boolean(pendingSearchScroll && pendingSearchScroll.entryId === entryIds[processIdx]);
-                      processMessageCount += 1;
-                      processViews.push(renderMessage(processIdx, { attachRef: false, keyPrefix: "process" }));
-                      continue;
-                    }
-                    if (!isLastSeg && processMessage.role === "bashExecution") {
-                      processViews.push(renderMessage(processIdx, { attachRef: false, keyPrefix: "process" }));
-                      continue;
-                    }
-                    if (processMessage.role !== "assistant") continue;
-                    const isFinalOfTask = isLastSeg && processIdx === finalAssistantIdx;
-                    const message = isFinalOfTask ? finalViews.process : processMessage;
-                    // The final message's notices go under its answer when it has one.
-                    const withNotices = !isFinalOfTask || !finalAnswerMessage;
-                    const blocks = getDisplayableAssistantBlocks(message);
-                    const keepEmptyAborted = !isFinalOfTask && isAssistantAborted(processMessage);
-                    if (blocks.length === 0 && !keepEmptyAborted) {
-                      const notices = withNotices ? getTranscriptNotices(processMessage) : [];
-                      if (notices.length > 0) processViews.push(<TranscriptNoticeLines key={`process-notices-${messageKeys[processIdx]}`} notices={notices} />);
-                      continue;
-                    }
-                    const refIndex = visibleRefIndexByMessage.get(processIdx);
-                    if (refIndex !== undefined) processRefIndices.push(refIndex);
-                    processToolCount += countToolCallBlocks(blocks);
+                for (let processIdx = userIdx + 1; processIdx <= finalAssistantIdx; processIdx++) {
+                  const processMessage = messages[processIdx];
+                  if (processMessage.role === "custom") {
+                    // Not counted either: a turn whose only extra is a hidden message has no process details.
+                    if (isHiddenCustomMessage(processMessage)) continue;
+                    revealProcess ||= Boolean(pendingSearchScroll && pendingSearchScroll.entryId === entryIds[processIdx]);
                     processMessageCount += 1;
-                    revealProcess ||= Boolean(pendingSearchScroll && entryIds[processIdx] === pendingSearchScroll.entryId && (!searchBlock || blocks.includes(searchBlock)));
-                    processViews.push(renderMessage(processIdx, {
-                      attachRef: false,
-                      keyPrefix: "process",
-                      messageOverride: message,
-                      showTimestamp: false,
-                      withNotices,
-                    }));
+                    processViews.push(renderMessage(processIdx, { attachRef: false, keyPrefix: "process" }));
+                    continue;
                   }
+                  if (processMessage.role !== "assistant") continue;
+                  const message = processIdx === finalAssistantIdx ? finalViews.process : processMessage;
+                  // The final message's notices go under its answer when it has one.
+                  const withNotices = processIdx !== finalAssistantIdx || !finalAnswerMessage;
+                  const blocks = getDisplayableAssistantBlocks(message);
+                  if (blocks.length === 0) {
+                    const notices = withNotices ? getTranscriptNotices(processMessage) : [];
+                    if (notices.length > 0) processViews.push(<TranscriptNoticeLines key={`process-notices-${messageKeys[processIdx]}`} notices={notices} />);
+                    continue;
+                  }
+                  processRefIdx ??= visibleRefIndexByMessage.get(processIdx);
+                  processToolCount += countToolCallBlocks(blocks);
+                  processMessageCount += 1;
+                  revealProcess ||= Boolean(pendingSearchScroll && entryIds[processIdx] === pendingSearchScroll.entryId && (!searchBlock || blocks.includes(searchBlock)));
+                  processViews.push(renderMessage(processIdx, {
+                    attachRef: false,
+                    keyPrefix: "process",
+                    messageOverride: message,
+                    showTimestamp: false,
+                    withNotices,
+                  }));
                 }
 
                 // Only notice lines, from steps that show nothing else: no fold for them.
-                if (processMessageCount === 0 && interjectionItems.length === 0) rendered.push(...processViews);
+                if (processMessageCount === 0) rendered.push(...processViews);
                 else if (processViews.length > 0) {
-                  const collapsed = collapsesProcessDetails(finalAnswerMessage, { nextMessage: messages[lastSegment.endIdx] });
+                  const collapsed = collapsesProcessDetails(finalAnswerMessage, { nextMessage: messages[endIdx] });
                   // The steps inside the fold: the final message's own notices and usage go under its answer.
-                  const foldedMessages: AgentMessage[] = [];
-                  for (const segment of taskGroup.segments) {
-                    const isLast = segment === lastSegment;
-                    const sliceEnd = isLast
-                      ? (finalAnswerMessage ? finalAssistantIdx : finalAssistantIdx + 1)
-                      : segment.endIdx;
-                    for (let i = segment.anchorIdx + 1; i < sliceEnd; i++) {
-                      foldedMessages.push(messages[i]);
-                    }
-                  }
+                  const foldedMessages = messages.slice(userIdx + 1, finalAnswerMessage ? finalAssistantIdx : finalAssistantIdx + 1);
                   rendered.push(
                     <div
-                      key={`process-group-${messageKeys[firstSegment.groupStartIdx]}`}
-                      ref={processRefIndices.length === 0 && !containsLastUser ? undefined : (el) => {
-                        for (const rIdx of processRefIndices) messageRefs.current[rIdx] = el;
-                        if (containsLastUser) (lastUserMsgRef as { current: HTMLDivElement | null }).current = el;
-                      }}
+                      key={`process-group-${messageKeys[groupStartIdx]}`}
+                      ref={processRefIdx === undefined ? undefined : (el) => { messageRefs.current[processRefIdx] = el; }}
                     >
                       {/* Re-key on collapse state: useState reads defaultExpanded only
                           on mount, so a turn first rendered expanded (e.g. before an
@@ -1371,18 +1318,7 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
                           an answered and an unanswered leaf of the same turn) would
                           otherwise stay open once it should collapse. Manual toggles
                           survive every other re-render. */}
-                      <ProcessDetailsGroup
-                        key={collapsed ? "collapsed" : "expanded"}
-                        messageCount={processMessageCount}
-                        toolCallCount={processToolCount}
-                        interjections={interjectionItems.length > 0 ? interjectionItems : undefined}
-                        durationMs={turnDurationMs}
-                        cost={sumCost(foldedMessages)}
-                        cacheMisses={summarizeCacheMisses(foldedMessages)}
-                        defaultExpanded={!collapsed}
-                        reveal={revealProcess}
-                        t={t}
-                      >
+                      <ProcessDetailsGroup key={collapsed ? "collapsed" : "expanded"} messageCount={processMessageCount} toolCallCount={processToolCount} durationMs={turnDurationMs} cost={sumCost(foldedMessages)} cacheMisses={summarizeCacheMisses(foldedMessages)} defaultExpanded={!collapsed} reveal={revealProcess} t={t}>
                         {processViews}
                       </ProcessDetailsGroup>
                     </div>,
@@ -1391,17 +1327,14 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
 
                 if (finalAnswerMessage) {
                   // Each tool call is stored as its own assistant entry, so the
-                  // final answer alone carries no record of what the task wrote.
-                  // Gather all assistant blocks across merged segments to derive
-                  // the written file list.
+                  // final answer alone carries no record of what the turn wrote.
+                  // Gather the turn's assistant blocks and derive the file list
+                  // from the write/edit calls among them.
                   const turnContent: AssistantContentBlock[] = [];
-                  for (const segment of taskGroup.segments) {
-                    const limit = segment === lastSegment ? finalAssistantIdx : segment.endIdx - 1;
-                    for (let i = segment.anchorIdx + 1; i <= limit; i++) {
-                      const m = messages[i];
-                      if (m?.role === "assistant") {
-                        for (const b of (m as AssistantMessage).content ?? []) turnContent.push(b);
-                      }
+                  for (let i = userIdx + 1; i <= finalAssistantIdx; i++) {
+                    const m = messages[i];
+                    if (m?.role === "assistant") {
+                      for (const b of (m as AssistantMessage).content ?? []) turnContent.push(b);
                     }
                   }
                   const writtenFiles = keepWrittenFiles(finalViews, extractTurnWrittenFiles(turnContent, toolResultsMap, messageCwd));
@@ -1410,12 +1343,13 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
                     writtenFiles,
                     // Without process details the turn's time goes under the answer.
                     turnDurationMs: processViews.length === 0 ? turnDurationMs : undefined,
-                    recoverTruncation: lastSegment.endIdx === messages.length && !isStreaming && !hasAssistantAnswer(finalAnswerMessage),
+                    recoverTruncation: endIdx === messages.length && !isStreaming && !hasAssistantAnswer(finalAnswerMessage),
                   }));
                 }
-                for (let renderIdx = finalAssistantIdx + 1; renderIdx < lastSegment.endIdx; renderIdx++) {
+                for (let renderIdx = finalAssistantIdx + 1; renderIdx < endIdx; renderIdx++) {
                   rendered.push(renderMessage(renderIdx));
                 }
+                idx = endIdx;
               }
               const { startIndex } = getVisibleRenderWindow(rendered.length, visibleCount);
               const hasMore = startIndex > 0 || hasEarlierMessages;
