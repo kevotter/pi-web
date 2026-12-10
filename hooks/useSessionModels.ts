@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState, type MutableRefObject } from 
 import { agentStatusUrl, sendAgentCommand } from "@/lib/agent-client";
 import { missingCwdFromBody } from "@/lib/missing-cwd";
 import { clampSupportedThinkingLevel, modelThinkingDefault } from "@/lib/model-thinking-defaults";
+import { clampThinkingLevel } from "@/lib/thinking-levels";
 import type { NoticeType } from "@/lib/notice-queue";
 
 // The model and reasoning level of a chat, as its selectors show and change them: the
@@ -89,10 +90,10 @@ export interface SessionModelsOptions {
   agentRunningRef: MutableRefObject<boolean>;
   bashRunningRef: MutableRefObject<boolean>;
   sessionHookMountedRef: MutableRefObject<boolean>;
-  sessionMountGenerationRef: MutableRefObject<number>;
-  sessionReadIdRef: MutableRefObject<number>;
-  sessionReadAppliedIdRef: MutableRefObject<number>;
-  sessionSettingsReadFloorRef: MutableRefObject<number>;
+  sessionMountGenerationRef?: MutableRefObject<number>;
+  sessionReadIdRef?: MutableRefObject<number>;
+  sessionReadAppliedIdRef?: MutableRefObject<number>;
+  sessionSettingsReadFloorRef?: MutableRefObject<number>;
   /** useAgentSession's loadSession, defined after this hook runs. */
   loadSessionRef: MutableRefObject<(sid: string, showLoading?: boolean, includeState?: boolean, options?: { force?: boolean; fresh?: boolean }) => Promise<unknown>>;
 }
@@ -100,9 +101,16 @@ export interface SessionModelsOptions {
 export function useSessionModels(options: SessionModelsOptions) {
   const {
     isNew, session, newSessionCwd, context, initialChoices, modelsRefreshKey, onNewSessionChoicesChange, addNotice,
-    sessionIdRef, ensuringNewSessionRef, agentRunningRef, bashRunningRef, sessionHookMountedRef,
-    sessionMountGenerationRef, sessionReadIdRef, sessionReadAppliedIdRef, sessionSettingsReadFloorRef, loadSessionRef,
+    sessionIdRef, ensuringNewSessionRef, agentRunningRef, bashRunningRef, sessionHookMountedRef, loadSessionRef,
   } = options;
+  const fallbackGenerationRef = useRef(0);
+  const fallbackReadIdRef = useRef(0);
+  const fallbackReadAppliedIdRef = useRef(0);
+  const fallbackSettingsReadFloorRef = useRef(0);
+  const sessionMountGenerationRef = options.sessionMountGenerationRef ?? fallbackGenerationRef;
+  const sessionReadIdRef = options.sessionReadIdRef ?? fallbackReadIdRef;
+  const sessionReadAppliedIdRef = options.sessionReadAppliedIdRef ?? fallbackReadAppliedIdRef;
+  const sessionSettingsReadFloorRef = options.sessionSettingsReadFloorRef ?? fallbackSettingsReadFloorRef;
   const loadSession = useCallback(
     (sid: string, showLoading?: boolean, includeState?: boolean, readOptions?: { force?: boolean; fresh?: boolean }) =>
       loadSessionRef.current(sid, showLoading, includeState, readOptions),
@@ -128,6 +136,12 @@ export function useSessionModels(options: SessionModelsOptions) {
   const [newSessionDefaultModel, setNewSessionDefaultModel] = useState<SelectedModel | null>(null);
   const [newSessionThinkingLevel, setNewSessionThinkingLevel] = useState<ConcreteThinkingLevel | null>(() => initialChoices?.thinkingLevel ?? null);
   const [newSessionDefaultThinkingLevel, setNewSessionDefaultThinkingLevel] = useState<ConcreteThinkingLevel | null>(null);
+  // The same, for a switch back to automatic to send once a pending start has answered.
+  const newSessionDefaultThinkingLevelRef = useRef<ConcreteThinkingLevel | null>(null);
+  const setDefaultThinkingLevel = useCallback((level: ConcreteThinkingLevel | null) => {
+    newSessionDefaultThinkingLevelRef.current = level;
+    setNewSessionDefaultThinkingLevel(level);
+  }, []);
   const [modelThinkingDefaults, setModelThinkingDefaults] = useState<Record<string, string>>({});
   const [currentThinkingOverride, setCurrentThinkingOverride] = useState<ConcreteThinkingLevel | null>(null);
   const [liveThinkingLevel, setLiveThinkingLevel] = useState<ConcreteThinkingLevel | null>(null);
@@ -167,9 +181,17 @@ export function useSessionModels(options: SessionModelsOptions) {
       : null,
   );
   const currentThinkingLevel = currentThinkingOverride ?? liveThinkingLevel ?? contextThinkingLevel;
+  // A level the session has yet to start with shows as pi will run it on the shown
+  // model: a level the model does not offer (a `null` in its thinkingLevelMap) moves to
+  // the nearest it does (#1986). A live session's level is already pi's.
+  const displayModelLevels = displayModel
+    ? modelThinkingLevels[`${displayModel.provider}:${displayModel.modelId}`]
+    : undefined;
+  const startingThinkingLevel = (level: ConcreteThinkingLevel | null) =>
+    level && displayModelLevels?.length ? clampThinkingLevel(level, displayModelLevels) : level;
   const displayThinkingLevel = isNew
-    ? (newSessionThinkingLevel ?? newSessionDefaultThinkingLevel)
-    : currentThinkingLevel ?? (context?.messageCount === 0 ? newSessionDefaultThinkingLevel : null);
+    ? startingThinkingLevel(newSessionThinkingLevel ?? newSessionDefaultThinkingLevel)
+    : currentThinkingLevel ?? (context?.messageCount === 0 ? startingThinkingLevel(newSessionDefaultThinkingLevel) : null);
 
   const syncLiveModel = useCallback((state?: LiveModelState) => {
     setLiveModel(state?.model
@@ -212,10 +234,10 @@ export function useSessionModels(options: SessionModelsOptions) {
       && thinkingLevelOverrideRef.current === selectedThinkingLevel) {
       setLiveThinkingLevel(asConcreteThinkingLevel(state.thinkingLevel));
       if (!selectedThinkingLevel) {
-        setNewSessionDefaultThinkingLevel(asConcreteThinkingLevel(state.thinkingLevel));
+        setDefaultThinkingLevel(asConcreteThinkingLevel(state.thinkingLevel));
       }
     }
-  }, []);
+  }, [setDefaultThinkingLevel]);
 
   const handleModelChange = useCallback(async (provider: string, modelId: string) => {
     if (modelSwitchPendingRef.current) return;
@@ -287,7 +309,7 @@ export function useSessionModels(options: SessionModelsOptions) {
                 thinkingLevelOverrideRef.current = actual;
                 setNewSessionThinkingLevel(actual);
               }
-              setNewSessionDefaultThinkingLevel(actual);
+              setDefaultThinkingLevel(actual);
             } else if (!succeeded) {
               thinkingLevelOverrideRef.current = previousDraftEffort;
               setNewSessionThinkingLevel(previousDraftEffort);
@@ -322,7 +344,7 @@ export function useSessionModels(options: SessionModelsOptions) {
       // A one-off effort belongs to the previous model, not the next pick.
       thinkingLevelOverrideRef.current = null;
       setNewSessionThinkingLevel(null);
-      setNewSessionDefaultThinkingLevel(preferred);
+      setDefaultThinkingLevel(preferred);
       modelSwitchPendingRef.current = true;
       setModelSwitching(true);
       const flight = (async () => {
@@ -336,7 +358,7 @@ export function useSessionModels(options: SessionModelsOptions) {
           if (sessionHookMountedRef.current && sessionIdRef.current === sid) {
             setLiveModel(target);
             setLiveThinkingLevel(preferred);
-            setNewSessionDefaultThinkingLevel(preferred);
+            setDefaultThinkingLevel(preferred);
           }
           return true;
         } catch (e) {
@@ -353,7 +375,7 @@ export function useSessionModels(options: SessionModelsOptions) {
               setNewSessionModel(actual);
               setPendingModel(actual);
               syncLiveModel(state);
-              setNewSessionDefaultThinkingLevel(asConcreteThinkingLevel(state.thinkingLevel));
+              setDefaultThinkingLevel(asConcreteThinkingLevel(state.thinkingLevel));
             }
           } catch { /* The error notice stays visible if reconciliation also fails. */ }
           return false;
@@ -419,7 +441,7 @@ export function useSessionModels(options: SessionModelsOptions) {
       modelSwitchPendingRef.current = false;
       setModelSwitching(false);
     }
-  }, [addNotice, currentModelOverride, isNew, loadSession, setNewSessionModel, syncLiveModel, agentRunningRef, bashRunningRef, ensuringNewSessionRef, sessionHookMountedRef, sessionIdRef, sessionMountGenerationRef, sessionReadAppliedIdRef, sessionReadIdRef, sessionSettingsReadFloorRef]);
+  }, [addNotice, currentModelOverride, isNew, loadSession, setNewSessionModel, syncLiveModel, agentRunningRef, bashRunningRef, ensuringNewSessionRef, sessionHookMountedRef, sessionIdRef, sessionMountGenerationRef, sessionReadAppliedIdRef, sessionReadIdRef, sessionSettingsReadFloorRef, setDefaultThinkingLevel]);
 
   const loadModels = useCallback(async (signal?: AbortSignal) => {
     const modelCwd = newSessionCwd ?? session?.cwd ?? "";
@@ -500,13 +522,13 @@ export function useSessionModels(options: SessionModelsOptions) {
       const startModel = kept ? picked : displayDefaultModel && { provider: displayDefaultModel.provider, modelId: displayDefaultModel.id };
       if (thinkingLevelOverrideRef.current === null) {
         const supported = startModel ? d.thinkingLevels?.[`${startModel.provider}:${startModel.modelId}`] : undefined;
-        setNewSessionDefaultThinkingLevel(startModel
+        setDefaultThinkingLevel(startModel
           ? modelThinkingDefault(startModel, thinkingLevelPinsRef.current, modelThinkingDefaultsRef.current,
             defaultThinkingLevelRef.current, supported) ?? clampSupportedThinkingLevel("medium", supported)
           : null);
       }
     }
-  }, [isNew, newSessionCwd, session?.cwd, sessionIdRef]);
+  }, [isNew, newSessionCwd, session?.cwd, sessionIdRef, setDefaultThinkingLevel]);
 
   // pi's /model "all" scope: names and reasoning levels of models outside
   // `enabledModels` join the maps, so a picked unscoped model shows them too.
@@ -594,6 +616,20 @@ export function useSessionModels(options: SessionModelsOptions) {
       thinkingLevelOverrideRef.current = null;
       setNewSessionThinkingLevel(null);
       setCurrentThinkingOverride(null);
+      if (!isNew) return;
+      // A session already started behind the composer still runs the earlier pick: it gets the
+      // automatic level the composer now shows, as a start without a pick would (#1986).
+      const sid = sessionIdRef.current ?? await ensuringNewSessionRef.current;
+      const automatic = newSessionDefaultThinkingLevelRef.current;
+      if (!sid || !automatic || !sessionHookMountedRef.current || sessionIdRef.current !== sid
+        || thinkingLevelOverrideRef.current !== null) return;
+      await sendAgentCommand(sid, { type: "set_thinking_level", level: automatic })
+        .then(() => {
+          if (!sessionHookMountedRef.current || sessionIdRef.current !== sid) return;
+          sessionSettingsReadFloorRef.current = sessionReadIdRef.current;
+          setLiveThinkingLevel(automatic);
+        })
+        .catch((e) => console.error("Failed to set thinking level:", e));
       return;
     }
     if (isNew) {

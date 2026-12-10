@@ -52,6 +52,7 @@ import { createLocalSubagentPolicyExtension, filterLocalSubagentProfiles, localS
 import { createLocalSubagentParentPolicyExtension } from "./local-subagent-parent-policy";
 import { CHAT_ONLY_RESOURCE_LOADER_OPTIONS, contextFilesSystemPrompt } from "./chat-only";
 import { createExactSystemPromptExtension } from "./exact-system-prompt";
+import { prepareGitBranchSource } from "./extension-frame";
 import { createPiWebBuiltinExtensions, createSubagentCodemodeExtension, createSubagentMcpExtensions } from "./builtin-extensions";
 import type { DebugMcpHost, DebugSessionLifecycle, DebugWrapperSnapshot } from "./debug-types";
 import { createReadOnlyMcpPolicyExtension, createSubagentMcpPolicyExtension } from "./mcp-read-only-policy";
@@ -859,6 +860,8 @@ export async function startRpcSession(
     ];
     const eventBus = createEventBus();
     const webPlugins = new WebPluginHost(eventBus);
+    // Before any wrapper exists: an extension's footer reads the git branch as it is created.
+    await prepareGitBranchSource();
     const services = await createLocalSubagentServices({
       cwd: sessionCwd,
       agentDir,

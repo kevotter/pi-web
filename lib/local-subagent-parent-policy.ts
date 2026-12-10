@@ -6,7 +6,7 @@ import type { SessionEntry } from "./types";
 // tools, MCP, loadout restoration and prompts retain upstream behavior.
 export type LocalToolMode = "none" | "plan" | "build" | "full" | "restricted";
 export const HOST_SUBAGENT_EXTENSION_PATH = "<inline:pi-web-subagents>";
-const HOST_SUBAGENT_TOOLS = new Set(["Agent", "get_subagent_result", "steer_subagent"]);
+const HOST_SUBAGENT_TOOLS = new Set(["Agent", "get_subagent_result", "steer_subagent", "stop_subagent"]);
 // Only built-in coding tools decide the subagent mode. Persisted selections may
 // also carry extension names (webfetch, MCP, host controls); they must not turn
 // an otherwise full or build selection into a restricted one.
@@ -50,7 +50,7 @@ export function subagentParentCallBlockReason(
   if (toolName === "steer_subagent") {
     if (!isHostSubagentTool(tool)) return undefined;
     const mode = classifySubagentParentMode(selection);
-    // Result retrieval stays available; only continuing a child changes its work.
+    // Result retrieval and stopping an owned child stay available; only continuing a child changes its work.
     return mode === "none" || mode === "restricted"
       ? `Steering subagents is disabled in this session's ${mode} mode.` : undefined;
   }
