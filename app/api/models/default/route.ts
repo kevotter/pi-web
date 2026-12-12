@@ -1,6 +1,6 @@
 import { stat } from "fs/promises";
 import { join, resolve } from "path";
-import { createAgentSessionServices, getAgentDir } from "@earendil-works/pi-coding-agent";
+import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import { getSupportedThinkingLevels } from "@earendil-works/pi-ai";
 import {
   parseDefaultPreferencesEdit,
@@ -12,8 +12,7 @@ import { getAllowedFileRoots, isExistingFilePathAllowed } from "@/lib/file-acces
 import { resolveVisibleModels } from "@/lib/model-scope";
 import { withDeferredProviderModels } from "@/lib/deferred-provider-models";
 import { invalidateModelsCache } from "@/lib/models-cache";
-import { projectTrustReloadOptions } from "@/lib/project-trust";
-import { llamaCppExtension } from "@/lib/pi-sdk-internals";
+import { createSettingsManagerForCwd, getModelRuntimeForCwd } from "@/lib/model-runtime";
 import { errorMessage } from "@/lib/errors";
 
 export const dynamic = "force-dynamic";
@@ -56,14 +55,7 @@ export async function PUT(req: Request) {
 
   try {
     const agentDir = getAgentDir();
-    const trustReloadOptions = projectTrustReloadOptions(cwd, agentDir);
-    const services = await createAgentSessionServices({
-      cwd,
-      agentDir,
-      resourceLoaderOptions: { extensionFactories: [llamaCppExtension] },
-      ...(trustReloadOptions ? { resourceLoaderReloadOptions: trustReloadOptions } : {}),
-    });
-    const { settingsManager } = services;
+    const settingsManager = createSettingsManagerForCwd(cwd, agentDir);
 
     const shadowed = shadowingProjectKeys(settingsManager, edit);
     if (shadowed.length > 0) {
@@ -80,7 +72,8 @@ export async function PUT(req: Request) {
     if (target) {
       // Only a model the selector can offer is a default that actually takes
       // effect: startup falls back to the first scoped model otherwise.
-      const scope = await resolveVisibleModels(withDeferredProviderModels(services.modelRuntime), settingsManager.getEnabledModels());
+      const modelRuntime = await getModelRuntimeForCwd(cwd, settingsManager, agentDir);
+      const scope = await resolveVisibleModels(withDeferredProviderModels(modelRuntime), settingsManager.getEnabledModels());
       const { provider, modelId } = target;
       const model = scope.visible.find((model) => model.provider === provider && model.id === modelId);
       if (!model) {

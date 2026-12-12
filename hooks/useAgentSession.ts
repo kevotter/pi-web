@@ -445,6 +445,8 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
   // The context the newest session read found, and the order its request
   // started in: only a read started after the run settled can settle it.
   const sessionReadSeqRef = useRef(0);
+  // Reads started up to this one predate a run's end (invalidateSessionReads()).
+  const readsBeforeRunEndRef = useRef(0);
   const lastReadContextRef = useRef<{ sid: string; seq: number; messages: AgentMessage[]; entryIds: string[] } | null>(null);
   const markPromptLanded = useCallback(() => {
     landedPromptRunIdRef.current = promptRunIdRef.current;
@@ -703,6 +705,19 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     }
   }, [applyLiveUsage]);
 
+  const rereadAfterRunEnd = (sid: string, showLoading: boolean, includeState: boolean) => (
+    loadSessionRef.current(sid, showLoading, includeState) as Promise<SessionLoad>
+  );
+
+  // A run's end makes every read already out stale: the end's own read, and any
+  // caller after it, must not share one started before (the reconnect's read,
+  // #2070). Those still out read again when they return.
+  const invalidateSessionReads = (sid: string) => {
+    readsBeforeRunEndRef.current = sessionReadSeqRef.current;
+    loadFlightsRef.current.delete(sid);
+    loadFlightsRef.current.delete(`force:${sid}`);
+  };
+
   const loadSession = useCallback(async (sid: string, showLoading = false, includeState = false, options?: { force?: boolean; fresh?: boolean }) => {
     // Single-flight: ordinary reads share a request. A model switch needs a
     // post-write read, not a pre-switch flight; fresh bypasses client dedupe
@@ -712,8 +727,9 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     if (inflight) return inflight;
     const generation = sessionMountGenerationRef.current;
     const requestId = ++sessionReadIdRef.current;
-    const isCurrent = () => sessionHookMountedRef.current && sessionIdRef.current === sid
-      && sessionMountGenerationRef.current === generation && requestId >= sessionReadAppliedIdRef.current
+    const isSameSession = () => sessionHookMountedRef.current && sessionIdRef.current === sid
+      && sessionMountGenerationRef.current === generation;
+    const isCurrent = () => isSameSession() && requestId >= sessionReadAppliedIdRef.current
       && requestId > sessionSettingsReadFloorRef.current;
     if (!isCurrent()) return { status: "stale" as const };
   const flight = (async (): Promise<SessionLoad> => {
@@ -725,8 +741,9 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     try {
       if (showLoading) setLoading(true);
       const res = await fetch(sessionViewReadUrl(sid, options?.force));
-      if (!isCurrent()) return { status: "stale" };
+      if (!isSameSession()) return { status: "stale" };
       if (res.status === 404) {
+        if (!isCurrent()) return { status: "stale" };
         sessionReadAppliedIdRef.current = requestId;
         missingHistorySessionRef.current = sid;
         deleteSessionViewSnapshot(sid);
@@ -745,6 +762,10 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       }
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const d = await res.json() as SessionData;
+      if (!isSameSession()) return { status: "stale" };
+      // A run ended while this read was out: its snapshot lacks the run's last
+      // messages, so read again rather than show it.
+      if (readSeq <= readsBeforeRunEndRef.current) return await rereadAfterRunEnd(sid, showLoading, includeState);
       if (!isCurrent()) return { status: "stale" };
       if ((lastReadContextRef.current?.seq ?? 0) < readSeq) {
         lastReadContextRef.current = { sid, seq: readSeq, messages: d.context.messages, entryIds: d.context.entryIds ?? [] };
@@ -839,6 +860,9 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         const stateRes = await fetch(`/api/sessions/${encodeURIComponent(sid)}/state`);
         if (!stateRes.ok) throw new Error(`HTTP ${stateRes.status}`);
         const agentState = await stateRes.json() as LoadedAgentState;
+        if (!isSameSession()) return { status: "stale" };
+        // Taken before the run's end, it would show that run as still going.
+        if (readSeq <= readsBeforeRunEndRef.current) return await rereadAfterRunEnd(sid, false, includeState);
         if (!isCurrent()) return { status: "stale" };
 
         const liveState = agentState.state;
@@ -1545,6 +1569,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         dispatch({ type: "end" });
         if (sessionIdRef.current) {
           const sid = sessionIdRef.current;
+          invalidateSessionReads(sid);
           const runId = promptRunIdRef.current;
           const generation = sessionMountGenerationRef.current;
           const usageRequestId = ++contextUsageRequestIdRef.current;
@@ -1580,6 +1605,9 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         const wasRunning = settleUiStage();
         setIsCompacting(false);
         if (sid) {
+          // agent_end already let go of the older reads, and the read it started
+          // came after the end: only with none since does one predate it.
+          if (sessionReadSeqRef.current === readsBeforeRunEndRef.current) invalidateSessionReads(sid);
           void loadSession(sid);
           scheduleEventStreamClose(sid);
         }
@@ -2610,7 +2638,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         setAgentPhase((prev) => runStatePhase(prev, agentState.state?.isStreaming === true));
         dispatch({ type: "resume" });
         if (!agentState.state.isStreaming && agentState.state.isPromptRunning) {
-          void waitForPromptSettlement(sid);
+          void waitForPromptSettlement(sid, promptRunIdRef.current);
         }
       }
       if (agentState.state?.isBashRunning) {
@@ -2627,12 +2655,17 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     }
   }, [applyExtensionDisplays, dispatch, loadTools, observeSdkAgentRun, waitForBashSettlement, waitForPromptSettlement]);
 
-  // A released stream opened again (useSessionEventStream): read what it missed,
-  // shown as the mount shows it.
+  // A released stream opened again, or a dropped one reconnected
+  // (useSessionEventStream): read what it missed, shown as the mount shows it.
   readAfterReattachRef.current = (sid: string) => {
     void loadSession(sid, false, true).then((load) => {
       if (!sessionHookMountedRef.current || sessionIdRef.current !== sid) return;
-      applyLoadedAgentState(sid, load.status === "loaded" ? load.agentState : null);
+      const agentState = load.status === "loaded" ? load.agentState : null;
+      applyLoadedAgentState(sid, agentState);
+      // A run that settled while the stream was down sent its end to nobody:
+      // confirm with a fresh status read, then settle it as a missed end would.
+      const live = agentState?.running && (agentState.state?.isStreaming || agentState.state?.isPromptRunning);
+      if (load.status === "loaded" && !live && agentRunningRef.current) void waitForPromptSettlement(sid, promptRunIdRef.current);
     });
   };
 

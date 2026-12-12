@@ -1,6 +1,6 @@
 # Fork customizations
 
-This fork retains the upstream Pi Web package name and version. Its upstream release base is **v0.22.0**, commit `50ce24a`.
+This fork retains the upstream Pi Web package name and version. Its upstream release base is **v0.22.2**, commit `a2d2526`.
 
 This document describes source behavior and compatibility boundaries, not deployment or release status.
 
