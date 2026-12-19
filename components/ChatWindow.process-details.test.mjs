@@ -121,6 +121,7 @@ function renderChatTranscript({
     React,
     Fragment: React.Fragment,
     useState: React.useState,
+    useRef: React.useRef,
     useLayoutEffect: React.useLayoutEffect,
     messages,
     turnAnchors,

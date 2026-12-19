@@ -20,7 +20,22 @@ const jiti = createJiti(import.meta.url, {
   jsx: { runtime: "automatic" },
   tsconfigPaths: true,
 });
-const { AssistantOutline, countToolCalls } = await jiti.import("./ChatMinimap.tsx");
+const { AssistantOutline, ChatMinimapTurnsList, countToolCalls } = await jiti.import("./ChatMinimap.tsx");
+const { I18nProvider } = await jiti.import("@/hooks/useI18n");
+
+test("desktop and phone turn lists name subagent wake-ups and keep other extension labels", () => {
+  const nodes = [
+    { role: "custom", customType: "pi-web:subagent-notification", display: true, details: { description: "Check logs" } },
+    { role: "custom", customType: "other-event", display: false },
+  ].map((userMessage, index) => ({ index, targetTurn: { userMessage, toolCount: 0, assistantPreviews: [] } }));
+  for (const touch of [false, true]) {
+    const html = renderToStaticMarkup(React.createElement(I18nProvider, null,
+      React.createElement(ChatMinimapTurnsList, { nodes, touch, turnsBefore: 0, activeIndex: null }),
+    ));
+    assert.match(html, /Sub-agent completed: Check logs/);
+    assert.match(html, /Started by an extension \(other-event\)/);
+  }
+});
 
 test("renders math in headings without disabling heading navigation", () => {
   const html = renderToStaticMarkup(
@@ -65,4 +80,22 @@ test("counts no tool calls for non-assistant or string-content messages", () => 
   assert.equal(countToolCalls({ role: "user", content: "run the tests" }), 0);
   assert.equal(countToolCalls({ role: "assistant", content: "plain string" }), 0);
   assert.equal(countToolCalls({ role: "assistant" }), 0);
+});
+
+test("the shared outline renders headings and first paragraphs as jump buttons", () => {
+  const headings = renderToStaticMarkup(
+    React.createElement(AssistantOutline, {
+      markdown: "# Heading",
+      onAnswerClick() {},
+    }),
+  );
+  assert.match(headings, /class="heading"/);
+  assert.match(headings, /data-preview-heading-index="0"/);
+  const paragraph = renderToStaticMarkup(
+    React.createElement(AssistantOutline, {
+      markdown: "Paragraph text",
+      onAnswerClick() {},
+    }),
+  );
+  assert.match(paragraph, /class="paragraph"/);
 });
