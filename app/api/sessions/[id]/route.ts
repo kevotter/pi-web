@@ -10,7 +10,9 @@ import {
   buildSessionContext,
 } from "@/lib/session-reader";
 import { getLiveRpcSession, renameRpcSession, subagentDisplayStatus } from "@/lib/rpc-manager";
+import { isBlankUserMessage } from "@/lib/message-display";
 import { projectTreeForResponse, toSummaryTree } from "@/lib/project-tree";
+import { readEntryLabels } from "@/lib/entry-labels";
 import { computeSessionTotalActiveMs } from "@/lib/session-timing";
 import { computeSessionStats } from "@/lib/session-stats";
 import { startServerPerf } from "@/lib/perf";
@@ -81,6 +83,8 @@ export async function GET(
     const tree = summaryTree
       ? toSummaryTree(projectTreeForResponse(sm.getTree()))
       : projectTreeForResponse(sm.getTree());
+    // Beside the tree, not in it: the projection folds an entry into its chain, and the summary keeps no labels.
+    const labels = readEntryLabels(entries, (entryId) => sm.getLabel(entryId));
     perf?.span("tree");
     const deferThinking = searchParams.has("deferThinking");
     const deferToolResultImages = searchParams.has("deferMedia");
@@ -96,8 +100,9 @@ export async function GET(
     const context = attachTranscriptNotices(buildSessionContext(entries, leafId, {
       deferThinking,
       deferToolResultImages,
+      deferUploads: searchParams.get("deferUploads") === "1",
       tail,
-      sessionId: id, // local: lazy URLs for historical tool-result images
+      sessionId: id,
     }), transcriptNotices);
     perf?.span("context");
     const ownEntries = sideOwnEntries(entries);
@@ -108,7 +113,7 @@ export async function GET(
     const stats = computeSessionStats(ownEntries);
     perf?.span("stats");
     const sessionName = sm.getSessionName();
-    const firstUserEntry = entries.find((entry) => entry.type === "message" && entry.message.role === "user");
+    const firstUserEntry = entries.find((entry) => entry.type === "message" && entry.message.role === "user" && !isBlankUserMessage(entry.message));
     const firstUserMessage = firstUserEntry?.type === "message" ? firstUserEntry.message : undefined;
 
     let modified = header?.timestamp ?? new Date().toISOString();
@@ -159,6 +164,7 @@ export async function GET(
         context,
         stats,
         totalActiveMs,
+        ...(labels ? { labels } : {}),
         ...(toolNames !== undefined ? { toolNames } : {}),
         ...(wrapperRebuilt ? { wrapperRebuilt: true } : {}),
       },
@@ -174,6 +180,7 @@ export async function GET(
         context,
         stats,
         totalActiveMs,
+        ...(labels ? { labels } : {}),
         ...(toolNames !== undefined ? { toolNames } : {}),
         ...(wrapperRebuilt ? { wrapperRebuilt: true } : {}),
       },

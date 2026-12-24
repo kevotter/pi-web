@@ -164,6 +164,9 @@ export function useSessionModels(options: SessionModelsOptions) {
   const defaultThinkingLevelRef = useRef<ConcreteThinkingLevel | null>(null);
   const modelSwitchPendingRef = useRef(false);
   const modelSwitchFlightRef = useRef<Promise<boolean> | null>(null);
+  // Counts a model or level pick made here as it starts and as it lands: a state read started
+  // before either must not put the earlier model or level back (`syncLiveModel(state, picks)`).
+  const modelPicksRef = useRef(0);
 
   useEffect(() => {
     if (isNew) onNewSessionChoicesChange?.({ model: newSessionModel, thinkingLevel: newSessionThinkingLevel });
@@ -195,7 +198,8 @@ export function useSessionModels(options: SessionModelsOptions) {
     ? startingThinkingLevel(newSessionThinkingLevel ?? newSessionDefaultThinkingLevel)
     : currentThinkingLevel ?? (context?.messageCount === 0 ? startingThinkingLevel(newSessionDefaultThinkingLevel) : null);
 
-  const syncLiveModel = useCallback((state?: LiveModelState) => {
+  const syncLiveModel = useCallback((state?: LiveModelState, picks?: number) => {
+    if (picks !== undefined && picks !== modelPicksRef.current) return;
     setLiveModel(state?.model
       ? { provider: state.model.provider, modelId: state.model.id }
       : null);
@@ -288,6 +292,7 @@ export function useSessionModels(options: SessionModelsOptions) {
       const isCurrent = () => sessionHookMountedRef.current && sessionIdRef.current === sid
         && sessionMountGenerationRef.current === generation;
       modelSwitchPendingRef.current = true;
+      modelPicksRef.current += 1;
       setModelSwitching(true);
       const flight = (async () => {
         let succeeded = true;
@@ -348,6 +353,7 @@ export function useSessionModels(options: SessionModelsOptions) {
       setNewSessionThinkingLevel(null);
       setDefaultThinkingLevel(preferred);
       modelSwitchPendingRef.current = true;
+      modelPicksRef.current += 1;
       setModelSwitching(true);
       const flight = (async () => {
         const sid = sessionIdRef.current ?? await ensuringNewSessionRef.current;
@@ -397,6 +403,7 @@ export function useSessionModels(options: SessionModelsOptions) {
     if (!sid) return;
     const previousOverride = currentModelOverride;
     modelSwitchPendingRef.current = true;
+    modelPicksRef.current += 1;
     setCurrentModelOverride(target);
     displayModelRef.current = target;
     // Publish the target model and its resolved effort in the same render,
@@ -441,6 +448,7 @@ export function useSessionModels(options: SessionModelsOptions) {
     } finally {
       if (modelSwitchFlightRef.current === flight) modelSwitchFlightRef.current = null;
       modelSwitchPendingRef.current = false;
+      modelPicksRef.current += 1;
       setModelSwitching(false);
     }
   }, [addNotice, currentModelOverride, isNew, loadSession, setNewSessionModel, syncLiveModel, agentRunningRef, bashRunningRef, ensuringNewSessionRef, sessionHookMountedRef, sessionIdRef, sessionMountGenerationRef, sessionReadAppliedIdRef, sessionReadIdRef, sessionSettingsReadFloorRef, setDefaultThinkingLevel]);
@@ -640,6 +648,7 @@ export function useSessionModels(options: SessionModelsOptions) {
       setNewSessionThinkingLevel(level);
     } else {
       setCurrentThinkingOverride(level);
+      modelPicksRef.current += 1;
     }
     const flight = modelSwitchFlightRef.current;
     if (await flight === false || !isCurrent()) return;
@@ -647,6 +656,7 @@ export function useSessionModels(options: SessionModelsOptions) {
     if (!sid || !isCurrent() || (initialSid !== null && initialSid !== sid)) return;
     try {
       await sendAgentCommand(sid, { type: "set_thinking_level", level });
+      modelPicksRef.current += 1;
       if (!sessionHookMountedRef.current || sessionMountGenerationRef.current !== generation
         || sessionIdRef.current !== sid) return;
       sessionSettingsReadFloorRef.current = sessionReadIdRef.current;
@@ -722,7 +732,7 @@ export function useSessionModels(options: SessionModelsOptions) {
     modelNames, modelList, modelsListed, modelError, modelsMissingCwd, modelScopeWarnings, isModelScopeActive, allModelList,
     modelThinkingLevels, modelThinkingLevelMaps, newSessionModel, newSessionThinkingLevel,
     newSessionDefaultModel, savedDefaultThinkingLevel, currentModel, displayModel, displayThinkingLevel, modelSwitching,
-    newSessionModelOverrideRef, thinkingLevelOverrideRef, modelSwitchFlightRef,
+    newSessionModelOverrideRef, thinkingLevelOverrideRef, modelSwitchFlightRef, modelPicksRef,
     setPendingModel, syncLiveModel, applySessionRead, applyNewSessionStartState,
     loadModels, loadAllModels, handleModelChange, handleSetDefaultModel, handleThinkingLevelChange, handleSetDefaultThinkingLevel,
   };

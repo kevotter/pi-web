@@ -77,13 +77,13 @@ test("a first fresh chat starts in build without persisting an implicit preferen
     await env.hook.result.handleSend("hello");
     assert.deepEqual(env.creations[0].toolNames, BUILD);
     assert.equal(env.commands.find((command) => command.type === "prompt").toolNames, undefined);
-    assert.equal(env.preferences.has("pi-tool-preset"), false);
+    assert.equal(env.preferences.has("pi-web:tool-preset-by-project"), false);
   } finally { env.cleanup(); }
 });
 
 for (const [tools, expected] of [[undefined, "configured"], [[], "none"], [READ, "read-only"]]) {
   test(`an existing ${expected} session ignores a different browser preference`, async () => {
-    const env = await setup({ existing: true, tools, preferences: new Map([["pi-tool-preset", "full"]]) });
+    const env = await setup({ existing: true, tools, preferences: new Map([["pi-web:tool-preset-by-project", JSON.stringify({ "/project": "full" })]]) });
     try { assert.equal(env.hook.result.toolPreset, expected); }
     finally { env.cleanup(); }
   });
@@ -97,7 +97,7 @@ test("choosing read applies upstream set_tools immediately and seeds the next fr
     assert.equal(env.hook.result.toolPreset, "read-only");
     assert.deepEqual(env.commands.filter((command) => command.type === "set_tools"), [{ type: "set_tools", toolNames: READ }]);
     assert.equal(env.commands.some((command) => command.type === "prompt"), false);
-    assert.equal(preferences.get("pi-tool-preset"), "read-only");
+    assert.deepEqual(JSON.parse(preferences.get("pi-web:tool-preset-by-project")), { "/project": "read-only" });
   } finally { env.cleanup(); }
   const fresh = await setup({ preferences });
   try {

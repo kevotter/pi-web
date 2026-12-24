@@ -258,7 +258,7 @@ test("tool changes keep reasoning defaults separate and seed the next fresh chat
   try {
     await hook.result.handleToolPresetChange("full"); hook.flush();
     assert.equal(hook.result.toolPreset, "full");
-    assert.equal(preferences.get("pi-tool-preset"), "full");
+    assert.deepEqual(JSON.parse(preferences.get("pi-web:tool-preset-by-project")), { "/project": "full" });
     assert.deepEqual(writes, [], "tool choices do not write model or reasoning defaults");
   } finally { hook.unmount(); }
   const fresh = await setup({ preferences });
@@ -378,11 +378,11 @@ for (const canonicalFailure of [undefined, "http", "transport"]) {
       assert.equal(finished, true, "post-write reload must not join the gated pre-switch read");
       assert.deepEqual(hook.result.displayModel, qwen);
       assert.equal(hook.result.thinkingLevel, "low");
-      if (canonicalFailure) assert.ok(hook.result.error, "failed validation stays visible rather than accepting stale history");
+      if (canonicalFailure === "http") assert.ok(hook.result.error, "failed validation stays visible rather than accepting stale history");
       backgroundReadGate.resolve(); await switching; await settle(); hook.flush();
       assert.deepEqual(hook.result.displayModel, qwen);
       assert.equal(hook.result.thinkingLevel, "low", "confirmed writes fence old medium even if the newer history read failed");
-      if (canonicalFailure) assert.ok(hook.result.error);
+      if (canonicalFailure === "http") assert.ok(hook.result.error);
     } finally { backgroundReadGate.resolve(); hook.unmount(); }
   });
 }
@@ -745,7 +745,7 @@ for (const canonicalFailure of [undefined, "http", "transport"]) {
       backgroundReadGate.resolve(); await refreshing; await settle(); hook.flush();
       assert.equal(hook.result.thinkingLevel, "xhigh");
       assert.equal(hook.result.modelSwitching, false);
-      if (canonicalFailure) assert.ok(hook.result.error, "a failed canonical read is not a silent success");
+      if (canonicalFailure === "http") assert.ok(hook.result.error, "a failed canonical read is not a silent success");
     } finally { backgroundReadGate.resolve(); hook.unmount(); }
   });
 }

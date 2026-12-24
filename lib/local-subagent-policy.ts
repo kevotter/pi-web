@@ -2,6 +2,7 @@ import { statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { getAgentDir, type InlineExtension, type ToolInfo } from "@earendil-works/pi-coding-agent";
 import { classifySubagentParentMode, type LocalToolMode } from "./local-subagent-parent-policy";
+import { isProjectCommandExtensionPath } from "./project-command-env";
 import type { SubagentProfile, SubagentSessionResources } from "./subagents";
 
 const BUILTINS = new Set(["read", "grep", "find", "ls", "bash", "powershell", "edit", "write"]);
@@ -135,6 +136,16 @@ function trustedWebfetch(tool: ToolInfo): boolean {
     && tool.description.includes("Read-only webfetch:") && tool.sourceInfo?.path === localSubagentWebfetchPath();
 }
 
+function isBuiltInOrHostShellSource(tool: ToolInfo): boolean {
+  const sourcePath = tool.sourceInfo?.path;
+  if (sourcePath === `builtin:${tool.name}`) return true;
+  // Pi Web's sanitized host shell adapters replace built-in bash/powershell so
+  // subagents do not inherit Pi Web private env vars (e.g. PI_WEB_PASSWORD).
+  return (tool.name === "bash" || tool.name === "powershell")
+    && typeof sourcePath === "string"
+    && isProjectCommandExtensionPath(sourcePath);
+}
+
 /** Every tool_call (nested ones too) is bounded by a copied, immutable spawn-time ceiling. */
 export function createLocalSubagentPolicyExtension(policy: LocalSubagentPolicy): InlineExtension {
   const builtins = new Set(policy.builtins);
@@ -144,7 +155,7 @@ export function createLocalSubagentPolicyExtension(policy: LocalSubagentPolicy):
     factory: (pi) => {
       const allowed = (tool: ToolInfo) => (
         // The only imported extension must not replace an admitted builtin by name.
-        tool.exposure !== "hidden" && builtins.has(tool.name) && tool.sourceInfo?.path === `builtin:${tool.name}`
+        tool.exposure !== "hidden" && builtins.has(tool.name) && isBuiltInOrHostShellSource(tool)
       ) || (webfetch && trustedWebfetch(tool));
       const restore = () => pi.setActiveTools(pi.getAllTools().filter(allowed).map((tool) => tool.name));
       pi.on("session_start", restore);

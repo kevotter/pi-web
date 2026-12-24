@@ -23,6 +23,7 @@ export interface SessionViewRead {
   tree: unknown;
   leafId: string | null;
   toolNames?: string[];
+  labels?: Record<string, string>;
   context: {
     messages: AgentMessage[];
     entryIds?: string[];
@@ -36,10 +37,11 @@ export interface SessionViewRead {
   totalActiveMs?: number;
 }
 
-/** The read the chat makes when it opens a session; `force` also checks the file for appends. */
-export function sessionViewReadUrl(sessionId: string, force = false): string {
-  const params = new URLSearchParams({ deferThinking: "1", deferMedia: "1", tree: "summary" });
+/** The read the chat makes when it opens a session; `force` also checks the file for appends, `tail` asks for a longer window. */
+export function sessionViewReadUrl(sessionId: string, force = false, tail?: number): string {
+  const params = new URLSearchParams({ deferThinking: "1", deferMedia: "1", deferUploads: "1", tree: "summary" });
   if (force) params.set("force", "1");
+  if (tail) params.set("tail", String(tail));
   return `/api/sessions/${encodeURIComponent(sessionId)}?${params}`;
 }
 
@@ -57,6 +59,7 @@ export function snapshotOfSessionRead(sessionId: string, read: SessionViewRead):
     hasMore: read.context.hasMore,
     turnsBefore: read.context.turnsBefore ?? 0,
     summaryTree: read.tree,
+    ...(read.labels ? { labels: read.labels } : {}),
     thinkingLevel: read.context.thinkingLevel,
     ...(read.toolNames !== undefined ? { toolNames: read.toolNames } : {}),
     model: read.context.model,
@@ -253,7 +256,8 @@ function isSessionData(value: unknown, id: string): value is SessionData {
     || typeof value.snapshotRevision !== "string" || !value.snapshotRevision
     || !nullableString(value.leafId)
     || typeof value.totalActiveMs !== "number" || !Number.isFinite(value.totalActiveMs)
-    || (value.toolNames !== undefined && !strings(value.toolNames))) return false;
+    || (value.toolNames !== undefined && !strings(value.toolNames))
+    || (value.labels !== undefined && (!object(value.labels) || !Object.values(value.labels).every((label) => typeof label === "string")))) return false;
   const context = value.context;
   return object(context) && Array.isArray(context.messages)
     && context.messages.every((message) => object(message) && typeof message.role === "string")
@@ -485,6 +489,7 @@ export class SessionViewPrefetchController {
         hasMore: sameRevision ? expected.hasMore : data.context.hasMore,
         turnsBefore: sameRevision ? expected.turnsBefore : data.context.turnsBefore ?? 0,
         summaryTree: data.tree, thinkingLevel: data.context.thinkingLevel,
+        ...(data.labels ? { labels: data.labels } : {}),
         model: data.context.model, stats: data.stats, totalActiveMs: data.totalActiveMs,
         loadedEntryIds: sameRevision ? expected.loadedEntryIds : data.context.entryIds,
         toolNames: data.toolNames,
